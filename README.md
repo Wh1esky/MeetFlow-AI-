@@ -118,7 +118,7 @@ docs/                       部署与运维文档
 
 当前 release gate 为 `fail`，唯一失败检查是 Citation Precision：`0.616 < 0.80`。人工 faithfulness audit 尚未复核（RAG 0/30，Agent 0/30），所以这些结果只能说明自动化测试表现，不能替代人工审计或生产监控。`agent_eval_mock.json` 只是确定性 harness 自测，不应当当作模型能力成绩。
 
-评测细节、数据集口径、成本控制和复现命令见 [`eval/README.md`](eval/README.md)；优化方案见 [`评测指标与RAG-Agent提升计划.md`](评测指标与RAG-Agent提升计划.md)。
+评测细节、数据集口径、成本控制和复现命令见 [`eval/README.md`](eval/README.md)；整体目录导航见 [`docs/architecture.md`](docs/architecture.md)，优化方案见 [`docs/evaluation-plan.md`](docs/evaluation-plan.md)。
 
 ## 快速开始
 
