@@ -37,7 +37,9 @@ from app.assistant.agent.intent import precheck_message
 from app.assistant.agent.intent_schema import classify_intent
 from app.assistant.agent.memory import build_memory_capabilities
 from app.assistant.agent.memory_layers import WorkingMemory
+from app.assistant.agent.mcp_boundary import McpServerRegistry, build_project_context_manifest
 from app.assistant.agent.policy import build_tool_policy
+from app.assistant.agent.planning import build_plan
 from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
 from app.assistant.agent.skills import skill_for_intent
 from app.assistant.agent.sources import build_source_url
@@ -247,6 +249,7 @@ def run_assistant_agent(
     intent = classify_intent(question)
     tool_policy = build_tool_policy(intent)
     skill = skill_for_intent(intent)
+    plan = build_plan(intent, skill, question)
     working_memory = WorkingMemory.from_intent(intent, skill_name=skill.name)
     deps = ProjectAgentDeps(
         user_id=user_id,
@@ -260,8 +263,13 @@ def run_assistant_agent(
         skill_name=skill.name,
         tool_policy=tool_policy,
         working_memory=working_memory,
+        plan=plan,
     )
     tool_map = {tool.__name__: tool for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]}
+    mcp_registry = McpServerRegistry([build_project_context_manifest()])
+    mcp_manifest = mcp_registry.discover("meetflow.project_context")
+    for tool_name in tool_policy.allowed_tools:
+        mcp_registry.authorize("meetflow.project_context", tool_name, tool_policy)
     selected_tools = [
         tool_map[name]
         for name in tool_policy.allowed_tools
@@ -293,7 +301,7 @@ def run_assistant_agent(
             message_history=history or None,
             usage_limits=UsageLimits(
                 request_limit=4,
-                tool_calls_limit=tool_policy.max_tool_calls,
+                tool_calls_limit=plan.max_tool_calls,
             ),
             timeout=timeout,
         )
@@ -335,6 +343,19 @@ def run_assistant_agent(
             "skill_name": working_memory.skill_name,
             "evidence_refs": list(working_memory.evidence_refs),
             "persistent": working_memory.persistent,
+        },
+        "plan": {
+            "plan_id": plan.plan_id,
+            "goal": plan.goal,
+            "steps": [step.model_dump() for step in plan.steps],
+            "max_tool_calls": plan.max_tool_calls,
+            "requires_approval": plan.requires_approval,
+            "status": plan.status.value,
+        },
+        "mcp": {
+            "server": mcp_manifest.server_name,
+            "transport": mcp_manifest.transport,
+            "capabilities": list(mcp_manifest.tool_names),
         },
         "blocked": False,
         "usage": _usage_dict(result.usage),

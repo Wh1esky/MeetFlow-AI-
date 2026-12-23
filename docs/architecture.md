@@ -47,11 +47,26 @@
   │                              └──────→ LLM minutes/action items
   │                                           └────→ ActionCandidate
   │                                                   └────→ 用户确认 → ProjectTask
-  └─ Assistant 问答 → intent precheck → PydanticAI Agent
-                         ├─ read tools → RAG / 项目状态 / 引用
-                         ├─ memory → 用户/项目隔离的显式记忆
-                         └─ proposal tools → Pending Proposal → 用户确认 → 状态变更
+  └─ Assistant 问答 → Intent → Skill/Policy → bounded Plan → PydanticAI Agent
+                                      ├─ MCP capability boundary → read tools / resources
+                                      ├─ RAG → evidence refs → citation/claim checks
+                                      ├─ working memory → 当前请求内的状态
+                                      ├─ long-term memory → 用户/项目隔离的显式记忆
+                                      └─ proposal tools → Pending Proposal → 用户确认 → 状态变更
 ```
+
+## Agent 控制架构
+
+Agent 不是直接连接数据库的通用聊天机器人，而是一个受约束的执行器：
+
+1. `intent_schema.py` 先做确定性的意图识别，得到领域、动作、风险和是否需要审批。
+2. `skills.py` 把意图映射到有限技能；`policy.py` 再生成本次请求的工具白名单、禁用工具和调用上限。
+3. `planning.py` 生成可审计的最小计划。计划只描述步骤，不在规划阶段执行工具；提案类计划先收集证据，再生成待审批 proposal。
+4. `mcp_boundary.py` 注册 MCP 风格的 server/tool/resource 能力清单。当前使用 `local-adapter`，它是协议适配边界，不宣称已经连接远程 MCP 服务；未来接入 stdio 或 Streamable HTTP 时仍复用同一份 Policy/Approval 校验。
+5. `memory_layers.py` 区分请求级 working memory 和显式持久记忆；`evidence.py` 对回答声明做来源覆盖检查，诊断缺少引用或无支持声明。
+6. 只有 proposal 经用户确认后才允许改变任务状态；删除、直接数据库写入等能力始终在 Agent 工具策略中禁用。
+
+关键代码：`app/assistant/agent/{runtime.py,intent_schema.py,skills.py,policy.py,planning.py,mcp_boundary.py,memory_layers.py,evidence.py}`。
 
 ## 修改代码时的定位规则
 
