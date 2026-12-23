@@ -75,6 +75,13 @@ def test_meeting_detail_queries_expose_meeting_tools():
     assert "get_meeting" in build_tool_policy(intent).allowed_tools
 
 
+def test_transcript_follow_up_routes_to_transcript_search():
+    intent = classify_intent("What did the Kickoff Sync transcript say about the start date?")
+
+    assert intent.domain == "meeting"
+    assert intent.required_tools == ["search_transcript"]
+
+
 def test_schedule_what_if_queries_expose_simulation_tools():
     intent = classify_intent("What if the task 12 takes 5 days instead of 2?")
 

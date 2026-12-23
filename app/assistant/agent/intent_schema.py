@@ -22,6 +22,9 @@ _KNOWLEDGE_MARKERS = (
     "谁负责", "日期", "截止", "文档", "文件", "会议", "转写", "原因", "如何",
 )
 _TASK_MARKERS = ("task", "tasks", "action item", "待办", "任务", "行动项")
+_MEETING_MARKERS = (
+    "meeting", "会议", "transcript", "minutes", "纪要", "转写", "sync",
+)
 _SCHEDULE_MARKERS = (
     "schedule", "timeline", "slip", "what if", "takes", "duration", "deadline",
     "排期", "进度", "延期", "日程", "工期", "截止日期",
@@ -63,7 +66,7 @@ def classify_intent(question: str) -> Intent:
 
     is_proposal = _contains_any(text, _PROPOSAL_MARKERS) or _contains_any(text, _LINK_PROPOSAL_MARKERS)
     has_task = _contains_any(text, _TASK_MARKERS)
-    has_meeting = _contains_any(text, ("meeting", "会议", "link", "关联"))
+    has_meeting = _contains_any(text, _MEETING_MARKERS) or _contains_any(text, ("link", "关联"))
     has_memory = _contains_any(text, _MEMORY_MARKERS)
     has_file = _contains_any(text, _FILE_MARKERS)
 
@@ -98,7 +101,10 @@ def classify_intent(question: str) -> Intent:
         slots = []
     elif has_meeting:
         domain, action = "meeting", "answer"
-        tools = ["list_meetings", "get_meeting", "search_transcript", "search_project_knowledge"]
+        if _contains_any(text, ("transcript", "minutes", "纪要", "转写")):
+            tools = ["search_transcript"]
+        else:
+            tools = ["list_meetings", "get_meeting", "search_transcript", "search_project_knowledge"]
         slots = []
     else:
         domain, action = "knowledge", "answer"
