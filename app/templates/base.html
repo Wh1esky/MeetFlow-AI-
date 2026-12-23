@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full bg-slate-50">
+<html lang="en" class="h-full">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,21 +12,19 @@
   {% block head %}{% endblock %}
 </head>
 
-<body class="h-full font-sans antialiased" x-data="{ sidebarOpen: false }" x-cloak>
+<body class="h-full antialiased" x-data="{ sidebarOpen: false }" x-cloak>
 
   <div x-show="sidebarOpen" @click="sidebarOpen = false"
-       class="fixed inset-0 z-30 bg-gray-900/50 lg:hidden"></div>
+       class="sidebar-backdrop fixed inset-0 z-30 lg:hidden"></div>
 
   <aside :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
-         class="fixed inset-y-0 left-0 z-40 w-64 h-screen bg-white border-r border-gray-100 flex flex-col
-                transition-transform duration-200 lg:translate-x-0">
+         class="app-sidebar fixed inset-y-0 left-0 z-40 w-64 h-screen flex flex-col
+                transition-transform duration-200 lg:translate-x-0" aria-label="Main navigation">
 
-    <div class="flex items-center gap-3 px-6 py-5 border-b border-gray-100">
-      <div class="w-8 h-8 bg-brand-600 rounded-lg flex items-center justify-center flex-shrink-0">
-        {{ icon('document', 'w-5 h-5 text-white') }}
-      </div>
-      <span class="text-base font-semibold text-gray-900">MoM AI</span>
-    </div>
+    <a class="app-brand" href="{{ url_for('dashboard.index') }}">
+      <span class="brand-mark">{{ icon('document', 'w-5 h-5') }}</span>
+      <span class="brand-name">MoM AI</span>
+    </a>
 
     <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
       <a href="{{ url_for('dashboard.index') }}" class="nav-item {{ 'active' if request.endpoint == 'dashboard.index' }}">
@@ -39,9 +37,18 @@
       <a href="{{ url_for('meetings.upload') }}" class="nav-item {{ 'active' if request.endpoint == 'meetings.upload' }}">
         {{ icon('upload', 'w-5 h-5') }}<span>Upload</span>
       </a>
+      <a href="{{ url_for('actions.index') }}" class="nav-item {{ 'active' if request.blueprint == 'actions' and request.endpoint != 'actions.my_tasks' }}">
+        {{ icon('check-circle', 'w-5 h-5') }}<span>Projects & actions</span>
+      </a>
+      <a href="{{ url_for('actions.my_tasks') }}" class="nav-item {{ 'active' if request.endpoint == 'actions.my_tasks' }}">
+        {{ icon('clipboard', 'w-5 h-5') }}<span>My tasks</span>
+      </a>
+      <a href="{{ url_for('assistant.index') }}" class="nav-item {{ 'active' if request.blueprint == 'assistant' }}">
+        {{ icon('chat', 'w-5 h-5') }}<span>Assistant</span>
+      </a>
 
       {% if current_user.is_admin %}
-      <p class="px-3 pt-5 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">Admin</p>
+      <p class="nav-section-label">Administration</p>
       <a href="{{ url_for('admin.settings_page') }}" class="nav-item {{ 'active' if request.endpoint == 'admin.settings_page' }}">
         {{ icon('cog', 'w-5 h-5') }}<span>Settings</span>
       </a>
@@ -54,32 +61,35 @@
       {% endif %}
     </nav>
 
-    <div class="border-t border-gray-100 p-4">
+    <div class="app-sidebar-footer">
       <div class="flex items-center gap-3">
-        <div class="w-8 h-8 rounded-full bg-brand-100 flex items-center justify-center flex-shrink-0">
-          <span class="text-sm font-semibold text-brand-600">{{ current_user.username[0]|upper }}</span>
+        <div class="user-avatar">
+          <span>{{ current_user.username[0]|upper }}</span>
         </div>
-        <a href="{{ url_for('auth.account') }}" class="flex-1 min-w-0 group">
-          <p class="text-sm font-medium text-gray-900 truncate group-hover:text-brand-600">{{ current_user.username }}</p>
-          <p class="text-xs text-gray-400 truncate capitalize">{{ current_user.role }}</p>
+        <a href="{{ url_for('auth.account') }}" class="app-user-link">
+          <p class="app-user-name truncate">{{ current_user.username }}</p>
+          <p class="app-user-role truncate capitalize">{{ current_user.role }}</p>
         </a>
-        <a href="{{ url_for('auth.logout') }}" class="text-gray-400 hover:text-gray-600" title="Sign out">
+        <a href="{{ url_for('auth.logout') }}" class="app-signout" title="Sign out">
           {{ icon('logout', 'w-5 h-5') }}
         </a>
       </div>
-      <p class="text-[11px] text-gray-300 mt-3 text-center">v{{ app_version }}</p>
+      <p class="app-version">v{{ app_version }}</p>
     </div>
   </aside>
 
-  <div class="flex-1 flex flex-col min-h-screen lg:pl-64">
-    <header class="lg:hidden sticky top-0 z-20 bg-white border-b border-gray-100 px-4 py-3 flex items-center gap-4">
-      <button @click="sidebarOpen = !sidebarOpen" class="text-gray-500 hover:text-gray-700" aria-label="Open menu">
+  <div class="app-main-column flex-1 flex flex-col min-h-screen lg:pl-64">
+    <header class="app-mobile-topbar lg:hidden sticky top-0 z-20 px-4 py-3 flex items-center gap-4">
+      <button @click="sidebarOpen = !sidebarOpen" aria-label="Open menu">
         {{ icon('menu', 'w-6 h-6') }}
       </button>
-      <span class="font-semibold text-gray-900">MoM AI</span>
+      <a href="{{ url_for('dashboard.index') }}" class="flex items-center gap-2">
+        <span class="brand-mark">{{ icon('document', 'w-4 h-4') }}</span>
+        <span class="brand-name">MoM AI</span>
+      </a>
     </header>
 
-    <main class="flex-1 p-6 lg:p-8">
+    <main class="app-main flex-1 p-6 lg:p-8">
       {% block content %}{% endblock %}
     </main>
   </div>

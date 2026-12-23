@@ -2,9 +2,9 @@
 {% block title %}Meetings{% endblock %}
 
 {% block content %}
-<div class="max-w-6xl w-full">
+<div class="max-w-6xl w-full mx-auto">
 
-  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+  <div class="page-masthead flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
     <div>
       <h1 class="page-title">Meetings</h1>
       <p class="page-subtitle">{{ meetings.total }} recording{{ '' if meetings.total == 1 else 's' }}.</p>

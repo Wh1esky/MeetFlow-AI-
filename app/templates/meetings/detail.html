@@ -2,7 +2,7 @@
 {% block title %}{{ meeting.title }}{% endblock %}
 
 {% block content %}
-<div class="max-w-5xl w-full">
+<div class="max-w-5xl w-full mx-auto">
 
   <nav class="flex items-center gap-2 text-sm text-gray-400 mb-6">
     <a href="{{ url_for('meetings.list_meetings') }}" class="hover:text-gray-600">Meetings</a>
@@ -10,7 +10,7 @@
     <span class="text-gray-700 truncate max-w-xs">{{ meeting.title }}</span>
   </nav>
 
-  <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-6">
+  <div class="page-masthead flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
     <div class="min-w-0">
       <h1 class="page-title">{{ meeting.title }}</h1>
       <p class="page-subtitle truncate">
@@ -30,6 +30,17 @@
       <span class="status-badge status-{{ meeting.status }} text-sm px-3 py-1.5" id="status-badge">
         <span id="status-label">{{ meeting.status|capitalize }}</span>
       </span>
+
+      {% if meeting.transcript %}
+      <a href="{{ url_for('actions.review', meeting_id=meeting.id) }}" class="btn-secondary">
+        {{ icon('check-circle', 'w-4 h-4') }} Review actions
+      </a>
+      {% endif %}
+      {% if assistant_project %}
+      <a href="{{ url_for('assistant.index', meeting_id=meeting.id) }}" class="btn-secondary">
+        {{ icon('sparkles', 'w-4 h-4') }} Ask assistant
+      </a>
+      {% endif %}
 
       {% if meeting.is_active %}
       <form method="POST" action="{{ url_for('meetings.cancel', meeting_id=meeting.id) }}">
@@ -68,7 +79,7 @@
   {% endif %}
 
   {% if meeting.status == 'failed' and meeting.error_message %}
-  <div class="bg-red-50 border border-red-200 rounded-xl p-4 mb-6 flex gap-3">
+  <div class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 flex gap-3">
     {{ icon('alert', 'w-5 h-5 text-red-500 flex-shrink-0 mt-0.5') }}
     <div class="min-w-0">
       <p class="text-sm font-semibold text-red-700">Processing failed</p>
@@ -78,54 +89,50 @@
   {% endif %}
 
   {% if meeting.minutes_of_meeting or meeting.transcript %}
-  <div x-data="{ tab: '{{ 'minutes' if meeting.minutes_of_meeting else 'transcript' }}' }" class="card overflow-hidden mb-6">
-    <div class="flex border-b border-gray-100">
-      <button @click="tab = 'minutes'" class="tab-button" :class="tab === 'minutes' ? 'tab-active' : 'tab-idle'">
-        {{ icon('document', 'w-4 h-4 flex-shrink-0') }} Minutes
-      </button>
-      <button @click="tab = 'transcript'" class="tab-button" :class="tab === 'transcript' ? 'tab-active' : 'tab-idle'">
-        {{ icon('chat', 'w-4 h-4 flex-shrink-0') }} Transcript
-      </button>
+  <div class="card overflow-hidden mb-6">
+    <div class="px-6 py-4 border-b border-gray-100">
+      <h3 class="section-title">Minutes &amp; transcript</h3>
     </div>
-
-    <div x-show="tab === 'minutes'" class="p-6 lg:p-8">
-      <div class="flex items-center justify-between mb-4 gap-2">
-        <h3 class="section-title">Minutes of meeting</h3>
-        <div class="flex gap-2">
-          <button onclick="copyElement('minutes-content')" class="btn-secondary text-xs">
-            {{ icon('copy', 'w-3.5 h-3.5') }} Copy
-          </button>
+    <div class="meeting-content-grid">
+      <section class="meeting-pane">
+        <div class="flex items-center justify-between mb-4 gap-2">
+          <h3 class="section-title">Minutes of meeting</h3>
+          <div class="flex gap-2">
+            <button onclick="copyElement('minutes-content')" class="btn-secondary text-xs">
+              {{ icon('copy', 'w-3.5 h-3.5') }} Copy
+            </button>
+            {% if meeting.minutes_of_meeting %}
+            <a href="{{ url_for('meetings.download', meeting_id=meeting.id, kind='minutes') }}" class="btn-secondary text-xs">
+              {{ icon('download', 'w-3.5 h-3.5') }} Markdown
+            </a>
+            {% endif %}
+          </div>
+        </div>
+        <div id="minutes-content" class="prose max-w-none">
           {% if meeting.minutes_of_meeting %}
-          <a href="{{ url_for('meetings.download', meeting_id=meeting.id, kind='minutes') }}" class="btn-secondary text-xs">
-            {{ icon('download', 'w-3.5 h-3.5') }} Markdown
-          </a>
+            {{ meeting.minutes_of_meeting | markdown }}
+          {% else %}
+            <p class="text-gray-400 italic">Not generated yet.</p>
           {% endif %}
         </div>
-      </div>
-      <div id="minutes-content" class="prose max-w-none">
-        {% if meeting.minutes_of_meeting %}
-          {{ meeting.minutes_of_meeting | markdown }}
-        {% else %}
-          <p class="text-gray-400 italic">Not generated yet.</p>
-        {% endif %}
-      </div>
-    </div>
+      </section>
 
-    <div x-show="tab === 'transcript'" class="p-6 lg:p-8">
-      <div class="flex items-center justify-between mb-4 gap-2">
-        <h3 class="section-title">Full transcript</h3>
-        <div class="flex gap-2">
-          <button onclick="copyElement('transcript-content')" class="btn-secondary text-xs">
-            {{ icon('copy', 'w-3.5 h-3.5') }} Copy
-          </button>
-          {% if meeting.transcript %}
-          <a href="{{ url_for('meetings.download', meeting_id=meeting.id, kind='transcript') }}" class="btn-secondary text-xs">
-            {{ icon('download', 'w-3.5 h-3.5') }} Text
-          </a>
-          {% endif %}
+      <section class="meeting-pane">
+        <div class="flex items-center justify-between mb-4 gap-2">
+          <h3 class="section-title">Full transcript</h3>
+          <div class="flex gap-2">
+            <button onclick="copyElement('transcript-content')" class="btn-secondary text-xs">
+              {{ icon('copy', 'w-3.5 h-3.5') }} Copy
+            </button>
+            {% if meeting.transcript %}
+            <a href="{{ url_for('meetings.download', meeting_id=meeting.id, kind='transcript') }}" class="btn-secondary text-xs">
+              {{ icon('download', 'w-3.5 h-3.5') }} Text
+            </a>
+            {% endif %}
+          </div>
         </div>
-      </div>
-      <div id="transcript-content" class="transcript-box">{{ meeting.transcript or 'Not available yet.' }}</div>
+        <div id="transcript-content" class="transcript-box">{{ meeting.transcript or 'Not available yet.' }}</div>
+      </section>
     </div>
   </div>
   {% endif %}

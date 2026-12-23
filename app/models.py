@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 from flask_login import UserMixin
@@ -20,6 +21,24 @@ def as_utc(value: datetime | None) -> datetime | None:
     return value
 
 
+def normalize_owner_name(value: str | None) -> str:
+    """Compare owner names without case or surrounding whitespace noise."""
+    return " ".join((value or "").split()).casefold()
+
+
+def split_owner_aliases(raw: str | None) -> list[str]:
+    """Parse the comma/line separated alias list from the account page."""
+    names = []
+    seen = set()
+    for token in re.split(r"[\r\n,，;；、]+", raw or ""):
+        name = token.strip()
+        normalized = normalize_owner_name(name)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            names.append(name)
+    return names
+
+
 class User(UserMixin, db.Model):
     __tablename__ = "users"
 
@@ -29,6 +48,7 @@ class User(UserMixin, db.Model):
     password_hash = db.Column(db.String(256), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="user")
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    owner_aliases = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=utcnow)
     last_login_at = db.Column(db.DateTime)
     failed_logins = db.Column(db.Integer, nullable=False, default=0)
@@ -50,6 +70,31 @@ class User(UserMixin, db.Model):
     def is_locked(self) -> bool:
         locked = as_utc(self.locked_until)
         return bool(locked and locked > utcnow())
+
+    @property
+    def owner_names(self) -> set[str]:
+        names = {normalize_owner_name(self.username)}
+        for alias in split_owner_aliases(self.owner_aliases):
+            normalized = normalize_owner_name(alias)
+            if normalized:
+                names.add(normalized)
+        names.discard("")
+        return names
+
+    def owns_task(self, owner: str | None) -> bool:
+        return normalize_owner_name(owner) in self.owner_names
+
+    def set_owner_aliases(self, raw: str | None) -> None:
+        username = normalize_owner_name(self.username)
+        aliases = []
+        seen = set()
+        for alias in split_owner_aliases((raw or "")[:2000]):
+            normalized = normalize_owner_name(alias)
+            if not normalized or normalized == username or normalized in seen:
+                continue
+            seen.add(normalized)
+            aliases.append(alias)
+        self.owner_aliases = ", ".join(aliases) or None
 
     def __repr__(self) -> str:
         return f"<User {self.username} ({self.role})>"

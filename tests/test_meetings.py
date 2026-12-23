@@ -134,6 +134,23 @@ def test_detail_page_does_not_execute_model_output(signed_in):
     assert "<script>alert(1)</script>" not in body
 
 
+def test_detail_page_shows_minutes_and_transcript_together(signed_in):
+    _upload(signed_in)
+    meeting = db.session.query(Meeting).one()
+    meeting.status = "completed"
+    meeting.minutes_of_meeting = "## 会议摘要\n\n测试纪要"
+    meeting.transcript = "张三：测试原文"
+    db.session.commit()
+
+    body = signed_in.get(f"/meetings/{meeting.id}").get_data(as_text=True)
+
+    assert 'id="minutes-content"' in body
+    assert 'id="transcript-content"' in body
+    assert "测试纪要" in body
+    assert "张三：测试原文" in body
+    assert "@click=\"tab = 'minutes'\"" not in body
+
+
 def test_upload_page_passes_config_without_breaking_the_alpine_attribute(signed_in):
     """A JSON list inside x-data="…" would end the attribute at its first quote."""
     body = signed_in.get("/meetings/upload").get_data(as_text=True)

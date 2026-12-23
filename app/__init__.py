@@ -44,6 +44,8 @@ def create_app(config_class=Config) -> Flask:
     with app.app_context():
         _adopt_legacy_database(app)
         sync_schema()
+        from app.assistant.retrieval import ensure_fts_schema
+        ensure_fts_schema()
         from app import settings
         settings.seed_from_env()
         app.config["SETUP_COMPLETE"] = _has_admin()
@@ -96,15 +98,22 @@ def _has_admin() -> bool:
 
 
 def _register_blueprints(app: Flask) -> None:
+    from app.action_center import action_bp
+    from app.change_center import changes_bp
     from app.admin.routes import admin_bp
     from app.api.routes import api_bp
+    from app.assistant import assistant_bp
     from app.auth.routes import auth_bp
     from app.dashboard.routes import dashboard_bp
     from app.meetings.routes import meetings_bp
+    from app import scheduling  # noqa: F401  (registers ScheduleVersion with SQLAlchemy)
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(meetings_bp)
+    app.register_blueprint(action_bp)
+    app.register_blueprint(changes_bp)
+    app.register_blueprint(assistant_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(api_bp)
     csrf.exempt(api_bp)
@@ -133,6 +142,14 @@ def _register_errors(app: Flask) -> None:
 
 def _configure_celery(app: Flask, time_limit: int) -> None:
     time_limit = max(600, time_limit)
+    broker_options = {}
+    # visibility_timeout is a Redis transport option. Passing it to other
+    # transports (for example the SQLite broker used for local development)
+    # makes Kombu forward it to create_engine() and fail at startup.
+    if app.config["CELERY_BROKER_URL"].startswith(("redis://", "rediss://", "sentinel://")):
+        # Must exceed the hard time limit: with acks_late, Redis redelivers any task
+        # still unacknowledged after this, which would run a long meeting twice.
+        broker_options["visibility_timeout"] = time_limit + 900
     celery.conf.update(
         broker_url=app.config["CELERY_BROKER_URL"],
         result_backend=app.config["CELERY_RESULT_BACKEND"],
@@ -146,9 +163,7 @@ def _configure_celery(app: Flask, time_limit: int) -> None:
         worker_max_tasks_per_child=20,
         task_time_limit=time_limit + 300,
         task_soft_time_limit=time_limit,
-        # Must exceed the hard time limit: with acks_late, Redis redelivers any task
-        # still unacknowledged after this, which would run a long meeting twice.
-        broker_transport_options={"visibility_timeout": time_limit + 900},
+        broker_transport_options=broker_options,
         broker_connection_retry_on_startup=True,
         result_expires=86400,
         beat_schedule={

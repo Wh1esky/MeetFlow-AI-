@@ -294,3 +294,30 @@ function setText(id, value) {
 function capitalise(value) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
+
+/* ── Modals ─────────────────────────────────────────────── */
+
+document.addEventListener('click', (event) => {
+  const opener = event.target.closest('[data-modal-open]');
+  if (opener) {
+    const dialog = document.getElementById(opener.dataset.modalOpen);
+    if (dialog && typeof dialog.showModal === 'function' && !dialog.open) {
+      dialog.showModal();
+    }
+    return;
+  }
+  const closer = event.target.closest('[data-modal-close]');
+  if (closer) {
+    const dialog = closer.closest('dialog');
+    if (dialog) dialog.close();
+  }
+});
+
+document.querySelectorAll('dialog.app-modal').forEach((dialog) => {
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  if (dialog.dataset.autoOpen === '1' && typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  }
+});

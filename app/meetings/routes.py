@@ -101,7 +101,14 @@ def upload():
 @login_required
 def detail(meeting_id: int):
     meeting = _get_meeting(meeting_id)
-    return render_template("meetings/detail.html", meeting=meeting, events=_recent_events(meeting))
+    links = list(meeting.project_links)
+    assistant_project = links[0].project if links else None
+    return render_template(
+        "meetings/detail.html",
+        meeting=meeting,
+        events=_recent_events(meeting),
+        assistant_project=assistant_project,
+    )
 
 
 @meetings_bp.route("/<int:meeting_id>/retry", methods=["POST"])
@@ -122,7 +129,18 @@ def retry(meeting_id: int):
     meeting.finished_at = None
     meeting.log("Queued again")
 
-    if not _enqueue(meeting):
+    if not (meeting.stored_filename or "").strip():
+        from app.action_center import enqueue_transcript_analysis
+
+        if not (meeting.transcript or "").strip():
+            db.session.rollback()
+            flash("This meeting has no transcript to process.", "error")
+            return redirect(url_for("meetings.detail", meeting_id=meeting.id))
+        queued = enqueue_transcript_analysis(meeting)
+    else:
+        queued = _enqueue(meeting)
+
+    if not queued:
         db.session.commit()
         flash("The job queue is unreachable. Start Redis and try again.", "error")
     else:
@@ -156,6 +174,14 @@ def cancel(meeting_id: int):
 @login_required
 def delete(meeting_id: int):
     meeting = _get_meeting(meeting_id)
+    from app.action_center import meeting_has_tasks
+
+    if meeting_has_tasks(meeting.id):
+        flash(
+            "This meeting is used by confirmed project tasks and cannot be deleted.",
+            "error",
+        )
+        return redirect(url_for("meetings.detail", meeting_id=meeting.id))
     remove_recording(meeting)
     db.session.delete(meeting)
     db.session.commit()

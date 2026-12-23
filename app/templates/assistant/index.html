@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+{% block title %}Assistant{% endblock %}
+{% block content %}
+<div class="max-w-6xl w-full mx-auto">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <h1 class="page-title">Assistant</h1>
+      <p class="page-subtitle">Ask about project files, meeting evidence, tasks and schedule.</p>
+    </div>
+    {% if conversation %}
+    <a class="btn-secondary" href="{{ url_for('assistant.index', project_id=conversation.project_id) if conversation.project_id else url_for('assistant.index') }}">
+      {{ icon('plus', 'w-4 h-4') }} New conversation
+    </a>
+    {% endif %}
+  </header>
+
+  {% if not llm_ready %}
+  <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-6 flex gap-3">
+    {{ icon('alert', 'w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5') }}
+    <div class="text-sm text-amber-800">
+      <p class="font-medium">No LLM provider is configured</p>
+      <p class="mt-0.5">The file library still works, but Assistant answers need an LLM endpoint. <a href="{{ url_for('admin.settings_page') }}" class="underline font-medium">Open settings</a>.</p>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if conversation %}
+  <div class="assistant-layout">
+    <section class="card assistant-thread">
+      <div class="assistant-context-bar">
+        <div class="min-w-0">
+          <p class="assistant-context-label">Context</p>
+          <p class="assistant-context-title truncate">{{ context_label }}</p>
+        </div>
+        <div class="assistant-context-links">
+          {% if conversation.project %}
+          <a class="rail-link" href="{{ url_for('actions.project', project_id=conversation.project.id) }}">Project</a>
+          <a class="rail-link" href="{{ url_for('assistant.project_files', project_id=conversation.project.id) }}">Files</a>
+          {% endif %}
+          {% if conversation.meeting %}
+          <a class="rail-link" href="{{ url_for('meetings.detail', meeting_id=conversation.meeting.id) }}">Meeting</a>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="assistant-messages">
+        {% for message in messages %}
+        <div class="assistant-message assistant-message--{{ message.role }}">
+          <p class="assistant-message__label">{{ 'You' if message.role == 'user' else 'Assistant' }}</p>
+          {% if message.role == 'user' %}
+          <div class="assistant-question">{{ message.content }}</div>
+          {% else %}
+          <div class="assistant-answer">{{ message.content }}</div>
+          {% set data = message.citation_data %}
+          {% if data.sources %}
+          <details class="assistant-message-sources">
+            <summary>Sources ({{ data.sources|length }})</summary>
+            <ol>
+              {% for source in data.sources %}
+              <li>
+                {% if source.url %}<a href="{{ source.url }}">{{ source.title }}</a>{% else %}<span>{{ source.title }}</span>{% endif %}
+                {% if source.kind_label %}<span class="assistant-source-kind"> · {{ source.kind_label }}</span>{% endif %}
+                {% if source.locator %}<span class="assistant-source-locator"> · {{ source.locator }}</span>{% endif %}
+              </li>
+              {% endfor %}
+            </ol>
+          </details>
+          {% endif %}
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+
+      <form method="post" action="{{ url_for('assistant.ask') }}" class="assistant-composer">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="conversation_id" value="{{ conversation.id }}">
+        <label class="label" for="assistant-question">Ask a follow-up</label>
+        <textarea id="assistant-question" name="question" rows="3" class="input-field" required
+                  placeholder="Ask about a decision, a task, a schedule warning or a project file"></textarea>
+        <div class="flex justify-end mt-3">
+          <button type="submit" class="btn-primary">{{ icon('sparkles', 'w-4 h-4') }} Ask assistant</button>
+        </div>
+      </form>
+    </section>
+
+    <aside class="assistant-rail">
+      {% if proposals %}
+      <section class="assistant-rail-block" id="assistant-proposals">
+        <h2 class="assistant-rail-title">Proposals</h2>
+        {% for proposal in proposals %}
+        <article class="assistant-proposal">
+          <div class="assistant-proposal__head">
+            <span class="assistant-proposal__title">{{ proposal.display_title }}</span>
+            <span class="status-badge decision-{{ proposal.status }}">{{ proposal.status|capitalize }}</span>
+          </div>
+          <p class="assistant-proposal__meta">{{ proposal.kind_label }}</p>
+          <p class="assistant-proposal__summary">{{ proposal.summary }}</p>
+          {% if proposal.data_sources %}
+          <p class="assistant-proposal__sources">Evidence:
+            {% for source in proposal.data_sources[:3] %}
+            {% if source.url %}<a href="{{ source.url }}">{{ source.title }}</a>{% else %}{{ source.title }}{% endif %}{% if not loop.last %} · {% endif %}
+            {% endfor %}
+          </p>
+          {% endif %}
+          {% if proposal.status == 'pending' %}
+          <div class="assistant-proposal__actions">
+            <form method="post" action="{{ url_for('assistant.accept_proposal', proposal_id=proposal.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              {% if proposal.kind in ['new_task', 'task_update'] %}
+              <label class="assistant-proposal__recalc">
+                <input type="checkbox" name="recalculate" value="1" checked> Recalculate schedule
+              </label>
+              {% endif %}
+              <button type="submit" class="btn-primary">Accept</button>
+            </form>
+            <form method="post" action="{{ url_for('assistant.reject_proposal', proposal_id=proposal.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn-secondary">Reject</button>
+            </form>
+          </div>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </section>
+      {% endif %}
+      <section class="assistant-rail-block">
+        <h2 class="assistant-rail-title">Latest sources</h2>
+        {% if latest_sources %}
+        <ol class="assistant-source-list">
+          {% for source in latest_sources %}
+          <li class="assistant-source">
+            <span class="assistant-source__index">[{{ source.index or loop.index }}]</span>
+            {% if source.url %}<a class="assistant-source__title" href="{{ source.url }}">{{ source.title }}</a>{% else %}<span class="assistant-source__title">{{ source.title }}</span>{% endif %}
+            <p class="assistant-source__meta">{{ source.kind_label }}{% if source.locator %} · {{ source.locator }}{% endif %}</p>
+            {% if source.excerpt %}<p class="assistant-source__excerpt">{{ source.excerpt }}</p>{% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}
+        <p class="rail-empty">No cited sources yet. Ask a question about project files or linked meetings.</p>
+        {% endif %}
+      </section>
+      <section class="assistant-rail-block">
+        <h2 class="assistant-rail-title">Search scope</h2>
+        <p class="assistant-rail-note">Answers use only this project's uploaded files, linked meeting transcripts and minutes, tasks and schedule. Search uses FTS5 keyword retrieval, with optional semantic retrieval when configured.</p>
+        {% if conversation.project %}
+        <p class="assistant-rail-note"><a class="rail-link" href="{{ url_for('assistant.project_files', project_id=conversation.project.id) }}">Manage project files</a></p>
+        <p class="assistant-rail-note"><a class="rail-link" href="{{ url_for('assistant.project_memory', project_id=conversation.project.id) }}">Manage project memory</a></p>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+  {% else %}
+  {% if context_options %}
+  <div class="assistant-start">
+    <section class="card p-6">
+      <h2 class="section-title">Start a conversation</h2>
+      <p class="hint">Answers use only the selected project's files, linked meetings, tasks and schedule.</p>
+      <form method="post" action="{{ url_for('assistant.ask') }}" class="space-y-4 mt-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div>
+          <label class="label" for="assistant-context">Context</label>
+          <select id="assistant-context" name="context" class="input-field" required>
+            <option value="">Choose a project or meeting...</option>
+            {% for option in context_options %}
+            <option value="{{ option.value }}" {{ 'selected' if selected_context == option.value }}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="label" for="assistant-question">Question</label>
+          <textarea id="assistant-question" name="question" rows="4" class="input-field" required
+                    placeholder="e.g. What did the last meeting decide about the FAQ?"></textarea>
+        </div>
+        <div class="flex justify-end">
+          <button type="submit" class="btn-primary">{{ icon('sparkles', 'w-4 h-4') }} Ask assistant</button>
+        </div>
+      </form>
+    </section>
+
+    <aside class="assistant-rail">
+      <section class="assistant-rail-block">
+        <h2 class="assistant-rail-title">Recent conversations</h2>
+        {% if recent_conversations %}
+        <ul class="assistant-recent-list">
+          {% for item in recent_conversations %}
+          <li class="assistant-recent">
+            <a class="assistant-recent__title" href="{{ url_for('assistant.index', conversation=item.id) }}">{{ item.title }}</a>
+            <p class="assistant-recent__meta">
+              {% if item.meeting %}Meeting — {{ item.meeting.title }}{% elif item.project %}Project — {{ item.project.name }}{% else %}No context{% endif %}
+              {% if item.updated_at %} · {{ item.updated_at.strftime('%d %b %H:%M') }}{% endif %}
+            </p>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="rail-empty">No conversations yet.</p>
+        {% endif %}
+      </section>
+      <section class="assistant-rail-block">
+        <h2 class="assistant-rail-title">How it works</h2>
+        <p class="assistant-rail-note">The Assistant searches project files and linked meeting evidence, then answers with citations. P1 does not change tasks or schedules.</p>
+      </section>
+    </aside>
+  </div>
+  {% else %}
+  <div class="card p-8 text-center">
+    <p class="font-medium text-gray-900">No project context available</p>
+    <p class="text-sm text-gray-500 mt-1">Create a project first, then upload project files or link meetings.</p>
+    <a class="btn-primary mt-5" href="{{ url_for('actions.index') }}">Open projects</a>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,64 @@
+{
+  "version": "2026-12-23-v1",
+  "description": "Fixed product-domain RAG dataset for the Project Assistant.",
+  "files": {
+    "product_baseline.jsonl": {
+      "sha256": "ab25bce85a5bdf166840ba1170d9c1b2f1335805fcef965e72df87e3696a64bd",
+      "count": 243,
+      "bytes": 160774
+    },
+    "product_derived.jsonl": {
+      "sha256": "8850630e9d0948311818750ffce5bcc19d5c2c58b0ef0340a2bb7fbe0520abe1",
+      "count": 60,
+      "bytes": 45279
+    },
+    "product_wording_holdout.jsonl": {
+      "sha256": "6089520f8a57e5ade448c7fc673d9ca1750b778e051793c5e291f93d41587aee",
+      "count": 40,
+      "bytes": 27132
+    },
+    "faithfulness_audit.jsonl": {
+      "sha256": "94a87608c6aeaf87d8a900a09a52e3d1dab4b16f7e8edec528f7dfc8a72f52c2",
+      "count": 30,
+      "bytes": 25650
+    }
+  },
+  "counts": {
+    "baseline": 243,
+    "derived": 60,
+    "wording_holdout": 40,
+    "faithfulness_audit": 30
+  },
+  "source_keys": [
+    "file:budget",
+    "file:launch_checklist",
+    "file:migration_runbook",
+    "file:project_charter",
+    "file:qa_report",
+    "file:risk_register",
+    "file:support_runbook",
+    "file:training_plan",
+    "file:vendor_evaluation",
+    "file:weekly_status",
+    "meeting:budget_review:minutes",
+    "meeting:budget_review:transcript",
+    "meeting:kickoff:minutes",
+    "meeting:kickoff:transcript",
+    "meeting:launch_readiness:minutes",
+    "meeting:launch_readiness:transcript",
+    "meeting:vendor_sync:minutes",
+    "meeting:vendor_sync:transcript",
+    "task:approve_go_live",
+    "task:archive_reports",
+    "task:beta_signups",
+    "task:budget_review",
+    "task:finance_training",
+    "task:launch_plan",
+    "task:load_test",
+    "task:migrate_test_db",
+    "task:publish_support_runbook",
+    "task:rollback_rehearsal",
+    "task:security_review",
+    "task:vendor_credentials"
+  ]
+}

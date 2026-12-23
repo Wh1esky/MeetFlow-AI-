@@ -2,20 +2,20 @@
 {% block title %}Dashboard{% endblock %}
 
 {% block content %}
-<div class="max-w-6xl w-full">
+<div class="max-w-6xl w-full mx-auto">
 
-  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+  <header class="page-masthead flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
     <div>
       <h1 class="page-title">Dashboard</h1>
-      <p class="page-subtitle">Welcome back, {{ current_user.username }}.</p>
+      <p class="page-subtitle">Welcome back, {{ current_user.username }}. Here is where your meetings stand today.</p>
     </div>
     <a href="{{ url_for('meetings.upload') }}" class="btn-primary">
       {{ icon('upload', 'w-4 h-4') }} Upload a recording
     </a>
-  </div>
+  </header>
 
   {% if current_user.is_admin and not providers_ready %}
-  <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-8 flex gap-3">
+  <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-8 flex gap-3">
     {{ icon('alert', 'w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5') }}
     <div class="text-sm">
       <p class="font-medium text-amber-800">Finish setting up your AI providers</p>
@@ -27,25 +27,20 @@
   </div>
   {% endif %}
 
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-    {% for label, value, name, colour in [
-      ('Total meetings', stats.total, 'archive', 'text-gray-400'),
-      ('Completed', stats.completed, 'check-circle', 'text-green-500'),
-      ('In progress', stats.processing, 'clock', 'text-blue-500'),
-      ('Failed', stats.failed, 'alert', 'text-red-500')] %}
-    <div class="stat-card">
-      <div class="flex items-start justify-between">
-        <div>
-          <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">{{ label }}</p>
-          <p class="text-2xl font-bold text-gray-900 mt-1">{{ value }}</p>
-        </div>
-        {{ icon(name, 'w-5 h-5 ' ~ colour) }}
-      </div>
+  <section class="overview-strip mb-8" aria-label="Meeting overview">
+    {% for label, value in [
+      ('Total meetings', stats.total),
+      ('Completed', stats.completed),
+      ('In progress', stats.processing),
+      ('Failed', stats.failed)] %}
+    <div class="overview-cell">
+      <span class="overview-label">{{ label }}</span>
+      <span class="overview-value">{{ value }}</span>
     </div>
     {% endfor %}
-  </div>
+  </section>
 
-  <div class="card overflow-hidden">
+  <section class="card overflow-hidden">
     <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
       <h2 class="section-title">Recent meetings</h2>
       <a href="{{ url_for('meetings.list_meetings') }}" class="text-sm font-medium text-brand-600 hover:text-brand-700">View all</a>
@@ -89,6 +84,6 @@
       <a href="{{ url_for('meetings.upload') }}" class="btn-primary">{{ icon('upload', 'w-4 h-4') }} Upload a recording</a>
     </div>
     {% endif %}
-  </div>
+  </section>
 </div>
 {% endblock %}

@@ -25,6 +25,79 @@ all of them are optional.
 Press **Test** to send one tiny request. It uses whatever is currently in the form, so you can verify
 a key before saving it.
 
+### Assistant
+
+Project-file search always uses SQLite FTS5 keyword retrieval. Embeddings are optional and are used
+as an additional ranking signal when the endpoint is available; if it is disabled or fails, the
+Assistant falls back to FTS5.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Enable semantic search | off | Turns on optional hybrid retrieval. |
+| Embedding base URL | empty | OpenAI-compatible `/embeddings` endpoint. Blank reuses the LLM base URL. Use `local://fastembed` for the in-process ONNX model. |
+| Embedding API key | empty | Encrypted at rest. Blank reuses the LLM API key. |
+| Embedding model | empty | Required when semantic search is on, e.g. `text-embedding-3-small` or `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`. |
+| Retrieval candidate pool | `50` | Chunks recalled from keyword and semantic search before fusion/reranking (30–50 recommended). |
+| Retrieval rerank keep | `10` | Chunks kept after reranking before source limits and the final cut (8–10 recommended). |
+| Expand neighbouring chunks | on | Adds adjacent chunks from the same source for summary, method, reason and comparison questions before reranking. |
+| Max chunks per source | `3` | Limits how many chunks one file or meeting may contribute to the final context. |
+| Retrieval reranker | `auto` | `auto` uses the cross-encoder endpoint when configured and otherwise preserves RRF order; `lexical` opts into the local reranker; `none` disables reranking. |
+| Cross-encoder rerank base URL | empty | Optional OpenAI/Cohere/Jina-compatible `/rerank` endpoint. Use `local://fastembed` for the in-process ONNX cross-encoder. |
+| Cross-encoder rerank API key | empty | Encrypted at rest. |
+| Cross-encoder rerank model | empty | Required only when a cross-encoder endpoint is configured, e.g. `BAAI/bge-reranker-v2-m3-int8`. |
+| Index files in background | off | Sends new/reindexed project files to the Celery worker. Requires a running worker and broker. |
+
+When semantic search is enabled after files were already uploaded, use **Index embeddings** on the
+project Files page to backfill existing chunks. Changing the embedding model requires another backfill
+or file reindex.
+
+Retrieval always runs FTS5 keyword search and, when enabled, dense embeddings, fuses candidates with
+reciprocal-rank fusion, reranks them, applies per-source limits and can expand neighbouring chunks.
+The active reranker mode (`cross_encoder` or the deterministic local `lexical` fallback) is recorded
+in evaluation metadata.
+
+Local mode uses the `fastembed` package and downloads the selected ONNX model on first use. It
+requires no API key but costs CPU/RAM and disk. This deployment currently uses:
+
+```text
+embedding_base_url = local://fastembed
+embedding_model = sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+rerank_base_url = local://fastembed
+rerank_model = BAAI/bge-reranker-v2-m3-int8
+```
+
+### RAG_base component migration
+
+The current retrieval layer contains a partial migration from the prior ScholarRAG project:
+
+- configurable weighted RRF: `retrieval_keyword_weight`, `retrieval_sparse_weight`
+  and `retrieval_dense_weight` (RAG_base used 0.3 BM25 + 0.3 learned-sparse + 0.4 dense);
+- BGE-M3 dense embedding, BGE-M3 learned sparse (`/v1/sparse`) and
+  `bge-reranker-base` cross-encoder support through an optional local HTTP model service.
+
+Start the model service with the prior project's conda environment:
+
+```powershell
+conda run -n comp5511 python tools/rag_model_service.py --port 8020
+```
+
+The service defaults to the models under `RAG_BASE_DIR`
+(`D:\桌面\polyu\sem2\5201\RAG_base` if unset), exposes
+`POST /v1/embeddings`, `POST /v1/sparse` and `POST /rerank`, and binds to `127.0.0.1`.
+Then set `embedding_base_url=http://127.0.0.1:8020/v1`,
+`embedding_model=BAAI/bge-m3`, `rerank_base_url=http://127.0.0.1:8020`,
+`rerank_model=BAAI/bge-reranker-base`, enable embeddings and select
+`cross_encoder`. Learned sparse is enabled by `retrieval_sparse_enabled=true`;
+existing chunks must be backfilled after switching models.
+
+The migration was evaluated on the product baseline release retrieval subset
+(30 queries). BGE-M3 dense, learned sparse, the reranker, sparse+keyword and the
+three-way RRF did not improve Recall@5/MRR@10 on this corpus, so the default
+remains FTS-only. See
+`eval/results/rag_base_migration_ablation.json`. The service and settings remain
+available for further tuning; multi-granularity chunking, the MoG router and
+section-aware expansion are not migrated yet.
+
 ### Speech provider
 
 | Setting | Default | What it does |
@@ -71,6 +144,13 @@ All optional. Copy `.env.example` to `.env` if you want to set any of them.
 | `MOM_DATA_DIR` | OS data directory | Where the database, uploads, logs and encryption key live. |
 | `UPLOAD_FOLDER` | `<data dir>/uploads` | Put recordings on a different disk from the database. |
 | `WITH_LOCAL_WHISPER` | `false` | Build the image with local Whisper included. |
+| `EMBEDDING_ENABLED` | `false` | Seed the optional Assistant semantic-search switch. |
+| `EMBEDDING_BASE_URL` | empty | Seed the OpenAI-compatible embedding endpoint. |
+| `EMBEDDING_API_KEY` | empty | Seed the encrypted embedding API key. |
+| `EMBEDDING_MODEL` | empty | Seed the embedding model id. |
+| `RERANK_BASE_URL` | empty | Seed the optional cross-encoder `/rerank` endpoint. |
+| `RERANK_API_KEY` | empty | Seed the optional reranker API key. |
+| `RERANK_MODEL` | empty | Seed the optional reranker model id. |
 | `WORKER_CONCURRENCY` | `2` | Meetings processed in parallel by one worker. |
 | `FLOWER_PORT` | `5555` | Host port for the optional Celery dashboard. |
 | `CELERY_BROKER_URL` | `redis://localhost:6379/0` | Set automatically by Compose. |

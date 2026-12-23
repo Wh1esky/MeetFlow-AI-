@@ -1,0 +1,646 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }}{% endblock %}
+{% block content %}
+<div class="project-page">
+  <div class="project-shell">
+    <header class="project-masthead">
+      <div class="project-intro">
+        <a class="project-back" href="{{ url_for('actions.index') }}">Projects &amp; actions</a>
+        <h1 class="project-title">{{ project.name }}</h1>
+        <p class="project-summary">
+          Project start {{ default_start.isoformat() }}.
+          {{ project.tasks|length }} task{{ '' if project.tasks|length == 1 else 's' }}{% if risk_task_ids %}, {{ risk_task_ids|length }} at risk{% endif %}{% if meeting_links %}, {{ meeting_links|length }} linked meeting{{ '' if meeting_links|length == 1 else 's' }}{% endif %}.
+        </p>
+      </div>
+      <div class="project-actions">
+        <button type="button" class="btn-primary" data-modal-open="add-task-modal">{{ icon('plus', 'w-4 h-4') }} Add task</button>
+        <button type="button" class="btn-secondary" data-modal-open="schedule-modal">{{ icon('cog', 'w-4 h-4') }} Schedule settings</button>
+        <a class="project-export" href="{{ url_for('assistant.index', project_id=project.id) }}">{{ icon('sparkles', 'w-4 h-4') }} Ask assistant</a>
+        <a class="project-export" href="{{ url_for('actions.export_csv', project_id=project.id) }}">{{ icon('download', 'w-4 h-4') }} Export CSV</a>
+      </div>
+    </header>
+
+    <section class="gantt-card schedule-sheet" id="gantt">
+      <div class="schedule-head">
+        <div>
+          <h2 class="section-title">Schedule</h2>
+          {% if gantt_start %}
+          <p class="schedule-range">{{ gantt_start }} → {{ gantt_end }}</p>
+          {% endif %}
+        </div>
+        {% if gantt_start %}
+        <div class="schedule-controls">
+          <div class="gantt-zoom">
+            <a class="filter-chip {{ 'active' if zoom == 'week' }}" href="{{ url_for('actions.project', project_id=project.id, zoom='week') }}">Week</a>
+            <a class="filter-chip {{ 'active' if zoom == 'month' }}" href="{{ url_for('actions.project', project_id=project.id, zoom='month') }}">Month</a>
+          </div>
+          <button type="button" id="gantt-export-png" class="btn-secondary"
+                  data-svg-url="{{ url_for('actions.gantt_svg', project_id=project.id, zoom=zoom) }}"
+                  data-filename="project-{{ project.id }}-gantt"
+                  title="Export the current Gantt view as a PNG image">
+            {{ icon('download', 'w-4 h-4') }} Export PNG
+          </button>
+        </div>
+        {% endif %}
+      </div>
+      <p class="schedule-hint">
+        Two full calendar months with weekday labels; scroll horizontally to see the full timeline.
+        Drag a bar to lock its dates; arrows show dependencies.
+        {% if has_cancelled %}Cancelled tasks are hidden from this chart.{% endif %}
+      </p>
+      {% if gantt_start %}
+      <div class="gantt-legend">
+        <span class="gantt-legend-item"><span class="gantt-swatch gantt-swatch-bar"></span>Planned</span>
+        <span class="gantt-legend-item"><span class="gantt-swatch gantt-swatch-locked"></span>Locked</span>
+        <span class="gantt-legend-item"><span class="gantt-swatch gantt-swatch-completed"></span>Completed</span>
+        <span class="gantt-legend-item"><span class="gantt-swatch gantt-swatch-risk"></span>Deadline risk</span>
+        <span class="gantt-legend-item"><span class="gantt-legend-star">★</span>My task</span>
+        {% if today_left is not none %}
+        <span class="gantt-legend-item"><span class="gantt-swatch gantt-swatch-today"></span>Today</span>
+        {% endif %}
+      </div>
+      <div class="gantt">
+        <div class="gantt-labels">
+            <div style="height: {{ gantt_axis_height }}px"></div>
+            {% for row in gantt_rows %}
+            <div class="gantt-label" style="height: {{ gantt_row_height }}px">
+              <a href="{{ url_for('actions.task_page', task_id=row.task.id) }}" class="gantt-label-title"
+                 title="{{ row.task.title }}{% if row.task.id in risk_task_ids %} · Deadline risk{% endif %}{% if row.task.id in my_task_ids %} · My task{% endif %}">
+                {% if row.task.id in my_task_ids %}<span class="gantt-mine-star" aria-hidden="true">★</span> {% endif %}{{ row.task.title }}
+              </a>
+              <div class="gantt-label-meta">
+                {% if row.task.dependency %}<span title="{{ row.task.dependency.title }}">After: {{ row.task.dependency.title }}</span>{% endif %}
+                {% if row.task.meeting_id and row.task.meeting %}
+                <a href="{{ url_for('meetings.detail', meeting_id=row.task.meeting_id) }}"
+                   title="Source meeting: {{ row.task.meeting.title }}">{{ row.task.meeting.title }}</a>
+                {% endif %}
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+          <div class="gantt-scroll" tabindex="0" role="region" aria-label="Project timeline">
+            <div class="gantt-timeline" style="width: {{ timeline_width }}px" data-px-per-day="{{ pixels_per_day }}">
+            <div class="gantt-axis" style="height: {{ gantt_axis_height }}px">
+              {% for month in gantt_months %}
+              <span class="gantt-month-tick" style="left: {{ month.left }}px; width: {{ month.width }}px">{{ month.label }}</span>
+              {% endfor %}
+              {% for day in gantt_days %}
+              <span class="gantt-day-tick{% if day.weekend %} gantt-day-weekend{% endif %}{% if day.is_today %} gantt-day-today{% endif %}" style="left: {{ day.left }}px; width: {{ day.width }}px" title="{{ day.title }}"><span class="gantt-day-weekday">{{ day.weekday }}</span><span class="gantt-day-number">{{ day.label }}</span></span>
+              {% endfor %}
+            </div>
+            <div class="gantt-grid" style="top: {{ gantt_axis_height }}px">
+              {% for day in gantt_days %}{% if day.weekend %}<span class="gantt-weekend-shade" style="left: {{ day.left }}px; width: {{ day.width }}px"></span>{% endif %}{% endfor %}
+              {% for month in gantt_months %}<span class="gantt-month-line" style="left: {{ month.left }}px"></span>{% endfor %}
+            </div>
+            <svg class="gantt-deps" width="{{ timeline_width }}" height="{{ gantt_height }}" viewBox="0 0 {{ timeline_width }} {{ gantt_height }}" aria-hidden="true">
+              <defs>
+                <marker id="gantt-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#6d6d66"></path>
+                </marker>
+              </defs>
+              {% for line in gantt_lines %}<path d="{{ line.path }}" class="gantt-dep-line" marker-end="url(#gantt-arrow)"></path>{% endfor %}
+            </svg>
+            {% for row in gantt_rows %}
+            <div class="gantt-track" style="height: {{ gantt_row_height }}px">
+              {% if row.left is not none %}
+              <div class="gantt-bar {{ 'gantt-bar-completed' if row.task.status == 'completed' else ('gantt-bar-locked' if row.task.date_locked else '') }}{% if row.task.id in risk_task_ids %} gantt-bar-risk{% endif %}" data-task-id="{{ row.task.id }}" data-shift-url="{{ url_for('actions.shift_task', task_id=row.task.id) }}" data-draggable="{{ '0' if row.task.status in ['completed', 'cancelled'] else '1' }}" style="left: {{ row.left }}px; width: {{ row.width }}px; --bar-order: {{ row.index }}" title="{{ row.task.start_date }} – {{ row.task.due_date }}{% if row.task.id in risk_task_ids %} · Deadline risk{% endif %}{% if row.task.id in my_task_ids %} · My task{% endif %}">
+                <span>{% if row.task.id in my_task_ids %}★ {% endif %}{{ row.task.start_date.strftime('%m-%d') }} – {{ row.task.due_date.strftime('%m-%d') }}</span>
+              </div>
+              {% else %}
+              <span class="text-xs text-gray-500">Unscheduled</span>
+              {% endif %}
+            </div>
+            {% endfor %}
+            {% if today_left is not none %}
+            <div class="gantt-today" style="left: {{ today_left }}px; top: {{ gantt_axis_height }}px" title="Today"></div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% else %}
+      <p class="sheet-empty">No scheduled tasks yet. Add durations (and optional dates), then recalculate the schedule.</p>
+      {% endif %}
+      {% if latest_schedule and latest_schedule.warning_list %}
+      <details class="schedule-warnings">
+        <summary><span class="warnings-dot" aria-hidden="true"></span>Schedule warnings <span class="warnings-count">{{ latest_schedule.warning_list|length }}</span></summary>
+        <ul>
+          {% for warning in latest_schedule.warning_list %}<li>{{ warning }}</li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+      {% if not latest_schedule %}
+      <p class="sheet-note">No schedule has been calculated yet. Open Schedule settings to set the working days and recalculate.</p>
+      {% endif %}
+    </section>
+
+    <div class="project-workbench">
+      <section class="task-ledger" id="tasks">
+        <div class="ledger-head">
+          <h2 class="section-title">Tasks</h2>
+          <input id="task-filter" type="search" class="project-input"
+                 placeholder="Filter tasks, owners or meetings" aria-label="Filter tasks">
+        </div>
+        <div class="task-table-wrap">
+          <table class="task-table">
+            <colgroup>
+              <col class="col-task">
+              <col class="col-schedule">
+              <col class="col-source">
+              <col class="col-status">
+              <col class="col-actions">
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">Task</th>
+                <th scope="col">Schedule</th>
+                <th scope="col">Source meeting</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for task in project.tasks %}
+              <tr class="task-row"
+                  data-search="{{ task.title }} {{ task.owner or '' }} {{ task.meeting.title if task.meeting else '' }} {{ task.status }} {{ task.deadline or '' }}">
+                <td class="task-cell task-main">
+                  <a href="{{ url_for('actions.task_page', task_id=task.id) }}" class="task-title">{{ task.title }}</a>
+                  <div class="task-subline">
+                    <span>Owner: {{ task.owner or 'Unassigned' }}</span>
+                    {% if task.id in my_task_ids %}<span class="flag-badge flag-mine">★ My task</span>{% endif %}
+                    {% if task.date_locked %}<span class="task-note">Dates locked</span>{% endif %}
+                    {% if task.dependency %}<span class="task-note">After {{ task.dependency.title }}</span>{% endif %}
+                  </div>
+                </td>
+                <td class="task-cell task-schedule">
+                  {% if task.start_date and task.due_date %}
+                  <span class="task-date">{{ task.start_date.strftime('%m-%d') }} → {{ task.due_date.strftime('%m-%d') }}</span>
+                  {% else %}
+                  <span class="task-muted">Unscheduled</span>
+                  {% endif %}
+                  <div class="task-subline">
+                    {% if task.duration_days %}<span>{{ task.duration_days }} working day{{ '' if task.duration_days == 1 else 's' }}</span>{% endif %}
+                    {% if task.deadline_date %}<span>Deadline {{ task.deadline_date.isoformat() }}</span>{% endif %}
+                    {% if task.id in risk_task_ids %}<span class="flag-badge flag-risk" title="Planned finish is after the deadline">Risk</span>{% endif %}
+                  </div>
+                </td>
+                <td class="task-cell task-source">
+                  {% if task.meeting_id and task.meeting %}
+                  <a class="task-meeting-link" href="{{ url_for('meetings.detail', meeting_id=task.meeting_id) }}"
+                     title="Open source meeting: {{ task.meeting.title }}">{{ task.meeting.title }}</a>
+                  {% else %}
+                  <span class="task-muted">No source meeting</span>
+                  {% endif %}
+                  {% if task.evidence %}
+                  <p class="task-evidence" title="{{ task.evidence }}">{{ task.evidence }}</p>
+                  {% endif %}
+                </td>
+                <td class="task-cell task-status">
+                  <form method="post" action="{{ url_for('actions.update_task', task_id=task.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <select name="status" onchange="this.form.submit()" class="task-status-select status-{{ task.status }}" aria-label="Status for {{ task.title }}">
+                      <option value="pending" {{ 'selected' if task.status == 'pending' }}>Pending</option>
+                      <option value="in_progress" {{ 'selected' if task.status == 'in_progress' }}>In progress</option>
+                      <option value="completed" {{ 'selected' if task.status == 'completed' }}>Completed</option>
+                      <option value="cancelled" {{ 'selected' if task.status == 'cancelled' }}>Cancelled</option>
+                    </select>
+                  </form>
+                </td>
+                <td class="task-cell task-actions">
+                  <a href="{{ url_for('actions.task_page', task_id=task.id) }}" class="link-action">Edit</a>
+                  <form method="post" action="{{ url_for('actions.delete_task', task_id=task.id) }}"
+                        onsubmit="return confirm('Delete this task? This cannot be undone.')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="link-action link-action-danger">Delete</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td class="task-empty" colspan="5">No confirmed tasks yet.</td></tr>
+              {% endfor %}
+              <tr id="task-filter-empty" style="display: none">
+                <td class="task-empty" colspan="5">No tasks match your filter.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="context-rail" aria-label="Project context">
+        <section class="rail-block" id="meetings">
+          <div class="rail-heading">
+            <h2 class="rail-title">Meetings</h2>
+            <div class="rail-heading-actions">
+              <span class="rail-count">{{ meeting_links|length }} linked</span>
+              {% if available_meetings %}
+              <button type="button" class="rail-action" data-modal-open="link-meeting-modal">{{ icon('plus', 'w-3.5 h-3.5') }} Link meeting</button>
+              {% endif %}
+            </div>
+          </div>
+          {% if meeting_links %}
+          <ul class="rail-list">
+            {% for link in meeting_links %}
+            <li class="rail-entry">
+              <a href="{{ url_for('meetings.detail', meeting_id=link.meeting.id) }}" class="rail-entry-title">{{ link.meeting.title }}</a>
+              <p class="rail-meta">
+                <span class="status-badge status-{{ link.meeting.status }}">{{ link.meeting.status|capitalize }}</span>
+                {% if link.meeting.created_at %}<span>{{ link.meeting.created_at.strftime('%Y-%m-%d') }}</span>{% endif %}
+              </p>
+              <div class="rail-entry-actions">
+                <a class="rail-link" href="{{ url_for('actions.review', meeting_id=link.meeting.id) }}">Review actions</a>
+                <form method="post"
+                      action="{{ url_for('actions.unlink_meeting', project_id=project.id, meeting_id=link.meeting_id) }}"
+                      onsubmit="return confirm('Remove this meeting from the project?')">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="rail-link rail-link-danger">Remove</button>
+                </form>
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="rail-empty">No meetings are linked to this project yet.</p>
+          {% endif %}
+          {% if not available_meetings %}
+          <p class="rail-note">No more meetings are available to link. <a class="rail-link" href="{{ url_for('actions.index') }}">Import a meeting</a>.</p>
+          {% endif %}
+        </section>
+
+        <section class="rail-block" id="project-files">
+          <div class="rail-heading">
+            <h2 class="rail-title">Project files</h2>
+            <span class="rail-count">{{ project.files|length }} file{{ '' if project.files|length == 1 else 's' }}</span>
+          </div>
+          {% if project.files %}
+          <p class="rail-meta">Documents indexed for Assistant search.</p>
+          {% else %}
+          <p class="rail-empty">No project files yet. Add documents for the Assistant to search.</p>
+          {% endif %}
+          <div class="rail-entry-actions">
+            <a class="rail-link" href="{{ url_for('assistant.project_files', project_id=project.id) }}">Manage files</a>
+            <a class="rail-link" href="{{ url_for('assistant.project_memory', project_id=project.id) }}">Manage memory</a>
+          </div>
+        </section>
+
+        <section class="rail-block" id="changes">
+          <div class="rail-heading">
+            <h2 class="rail-title">Changes</h2>
+          </div>
+          {% if change_sets %}
+          <ul class="rail-list">
+            {% for change_set in change_sets %}
+            {% set pending = change_set.changes|selectattr('status', 'equalto', 'pending')|list|length %}
+            {% set accepted = change_set.changes|selectattr('status', 'equalto', 'accepted')|list|length %}
+            {% set rejected = change_set.changes|selectattr('status', 'equalto', 'rejected')|list|length %}
+            <li class="rail-entry">
+              <div class="rail-entry-top">
+                <span class="rail-entry-title">{{ change_set.meeting.title if change_set.meeting else 'Deleted meeting' }}</span>
+                <span class="status-badge decision-{{ change_set.status }}">{{ change_set.status|capitalize }}</span>
+              </div>
+              <p class="rail-meta">
+                {{ change_set.created_at.strftime('%Y-%m-%d %H:%M') if change_set.created_at else '' }}.
+                {{ pending }} pending, {{ accepted }} accepted, {{ rejected }} rejected.
+              </p>
+              <div class="rail-entry-actions">
+                <a class="rail-link" href="{{ url_for('changes.detail', change_set_id=change_set.id) }}">Review changes</a>
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="rail-empty">No change sets yet. Review a meeting to detect changes against this project.</p>
+          {% endif %}
+        </section>
+
+        <section class="rail-block" id="schedule-notes">
+          <div class="rail-heading">
+            <h2 class="rail-title">Schedule notes</h2>
+          </div>
+          {% if latest_schedule %}
+          <p class="rail-meta">
+            Last calculated {{ latest_schedule.created_at.strftime('%Y-%m-%d %H:%M') if latest_schedule.created_at else '—' }}.
+            {{ latest_schedule.task_count }} task{{ '' if latest_schedule.task_count == 1 else 's' }}, {{ latest_schedule.warning_list|length }} warning{{ '' if latest_schedule.warning_list|length == 1 else 's' }}.
+          </p>
+          {% else %}
+          <p class="rail-empty">No schedule has been calculated yet.</p>
+          {% endif %}
+          {% if schedule_versions %}
+          <details class="rail-history">
+            <summary>Schedule history</summary>
+            <ul>
+              {% for version in schedule_versions %}
+              <li>
+                <span>{{ version.created_at.strftime('%Y-%m-%d %H:%M') if version.created_at else '—' }}</span>
+                <span>Start {{ version.project_start.isoformat() if version.project_start else '—' }}, {{ version.task_count }} tasks, {{ version.warning_list|length }} warnings</span>
+              </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+        </section>
+      </aside>
+    </div>
+
+    <section class="card p-6 mt-6" id="delete-project">
+      <h2 class="section-title" style="color: var(--brick);">Delete project</h2>
+      <p class="hint">
+        This permanently removes the project, its tasks, project files, linked meeting associations,
+        Assistant conversations, proposals and project memory. Meeting recordings and transcripts
+        themselves are kept.
+      </p>
+      <form method="post" action="{{ url_for('actions.delete_project', project_id=project.id) }}"
+            class="mt-4 flex flex-wrap items-end gap-3"
+            onsubmit="return confirm('Delete this project and its project data permanently?')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="text-sm flex-1" style="min-width: 16rem;">
+          Type <strong>{{ project.name }}</strong> to confirm
+          <input class="input-field" name="confirm_name" required autocomplete="off">
+        </label>
+        <button type="submit" class="btn-danger">Delete project</button>
+      </form>
+    </section>
+  </div>
+
+  <dialog id="link-meeting-modal" class="app-modal app-modal--md" aria-labelledby="link-meeting-modal-title"
+          data-auto-open="{{ '1' if request.args.get('link_meeting') else '0' }}">
+    <form method="post" action="{{ url_for('actions.link_meeting', project_id=project.id) }}" class="app-modal__form">
+      <div class="app-modal__header">
+        <div>
+          <h2 class="app-modal__title" id="link-meeting-modal-title">Link a meeting</h2>
+          <p class="app-modal__subtitle">Choose a meeting that belongs to {{ project.name }} and confirm the link.</p>
+        </div>
+        <button type="button" class="app-modal__close" data-modal-close aria-label="Close">{{ icon('close', 'w-4 h-4') }}</button>
+      </div>
+      <div class="app-modal__body space-y-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="text-sm">Meeting
+          <select class="input-field" name="meeting_id" required>
+            <option value="">Choose a meeting...</option>
+            {% for meeting in available_meetings %}
+            <option value="{{ meeting.id }}">{{ meeting.title }} · {{ meeting.status|capitalize }}{% if meeting.created_at %} · {{ meeting.created_at.strftime('%Y-%m-%d') }}{% endif %}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="flex items-start gap-2 text-sm text-gray-600">
+          <input type="checkbox" name="confirm" value="1" required
+                 class="mt-0.5 w-4 h-4 text-brand-600 rounded border-gray-300">
+          <span>I confirm this meeting belongs to <strong>{{ project.name }}</strong>.</span>
+        </label>
+      </div>
+      <div class="app-modal__footer">
+        <button type="button" class="btn-secondary" data-modal-close>Cancel</button>
+        <button type="submit" class="btn-primary">{{ icon('plus', 'w-4 h-4') }} Link meeting</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="add-task-modal" class="app-modal app-modal--lg" aria-labelledby="add-task-modal-title"
+          data-auto-open="{{ '1' if request.args.get('add_task') else '0' }}">
+    <form method="post" action="{{ url_for('actions.add_project_task', project_id=project.id) }}" class="app-modal__form">
+      <div class="app-modal__header">
+        <div>
+          <h2 class="app-modal__title" id="add-task-modal-title">Add task manually</h2>
+          <p class="app-modal__subtitle">No meeting source required. Enter a duration to place it on the Gantt chart.</p>
+        </div>
+        <button type="button" class="app-modal__close" data-modal-close aria-label="Close">{{ icon('close', 'w-4 h-4') }}</button>
+      </div>
+      <div class="app-modal__body space-y-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="modal-form-grid">
+          <label class="text-sm modal-field-wide">Task title
+            <input class="input-field" name="title" required autofocus placeholder="What needs to be done?">
+          </label>
+          <label class="text-sm">Owner
+            <input class="input-field" name="owner" placeholder="Optional">
+          </label>
+          <label class="text-sm">Duration (working days)
+            <input class="input-field" type="number" min="1" name="duration_days" placeholder="e.g. 2">
+          </label>
+          <label class="text-sm">Deadline date
+            <input class="input-field" type="date" name="deadline_date">
+          </label>
+          <label class="text-sm">Depends on
+            <select class="input-field" name="depends_on_id">
+              <option value="">None</option>
+              {% for item in dependency_options %}
+              <option value="{{ item.id }}">{{ item.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+        <label class="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="recalculate" value="1" checked class="w-4 h-4 text-brand-600 rounded border-gray-300">
+          Recalculate schedule after adding
+        </label>
+        <p class="hint">Manual tasks have no meeting source. Enter a duration to place the task on the Gantt chart; without a duration it stays unscheduled.</p>
+      </div>
+      <div class="app-modal__footer">
+        <button type="button" class="btn-secondary" data-modal-close>Cancel</button>
+        <button type="submit" class="btn-primary">{{ icon('plus', 'w-4 h-4') }} Add task</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="schedule-modal" class="app-modal app-modal--lg" aria-labelledby="schedule-modal-title"
+          data-auto-open="{{ '1' if request.args.get('schedule') else '0' }}">
+    <form method="post" action="{{ url_for('actions.reschedule', project_id=project.id) }}" class="app-modal__form">
+      <input type="hidden" name="schedule_form" value="1">
+      <div class="app-modal__header">
+        <div>
+          <h2 class="app-modal__title" id="schedule-modal-title">Schedule settings</h2>
+          <p class="app-modal__subtitle">Set the project start, working days and non-working dates, then recalculate.</p>
+        </div>
+        <button type="button" class="app-modal__close" data-modal-close aria-label="Close">{{ icon('close', 'w-4 h-4') }}</button>
+      </div>
+      <div class="app-modal__body space-y-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="modal-form-grid">
+          <label class="text-sm">Project start
+            <input class="input-field" type="date" name="project_start" value="{{ default_start.isoformat() }}">
+          </label>
+          <label class="text-sm">Non-working dates
+            <input class="input-field" name="non_working_dates" value="{{ project.non_working_dates or '' }}" placeholder="2026-10-01, 2026-10-02">
+          </label>
+          <div class="modal-field-wide">
+            <p class="label">Working days</p>
+            <div class="flex flex-wrap gap-3">
+              {% for value, label in [(1, 'Mon'), (2, 'Tue'), (3, 'Wed'), (4, 'Thu'), (5, 'Fri'), (6, 'Sat'), (7, 'Sun')] %}
+              <label class="flex items-center gap-1 text-sm">
+                <input type="checkbox" name="working_day" value="{{ value }}" {{ 'checked' if value in workdays }} class="w-4 h-4 text-brand-600 rounded border-gray-300">
+                {{ label }}
+              </label>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+        <p class="hint">Durations count working days. Locked task dates are kept; conflicts are shown as warnings. Dates change only when you press Recalculate schedule.</p>
+      </div>
+      <div class="app-modal__footer">
+        <button type="button" class="btn-secondary" data-modal-close>Cancel</button>
+        <button type="submit" class="btn-primary">{{ icon('refresh', 'w-4 h-4') }} Recalculate schedule</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const timeline = document.querySelector('.gantt-timeline');
+  if (!timeline) return;
+  const pxPerDay = parseFloat(timeline.dataset.pxPerDay || '0');
+  if (!pxPerDay) return;
+
+  const scroll = document.querySelector('.gantt-scroll');
+  if (scroll) {
+    const showFirstTask = () => {
+      if (!window.matchMedia('(max-width: 760px)').matches) return;
+      const firstBar = scroll.querySelector('.gantt-bar');
+      if (firstBar) {
+        scroll.scrollLeft = Math.max(0, (parseFloat(firstBar.style.left) || 0) - 24);
+      }
+    };
+    if (document.readyState === 'complete') showFirstTask();
+    else window.addEventListener('load', showFirstTask, {once: true});
+  }
+
+  document.querySelectorAll('.gantt-bar[data-shift-url]').forEach((bar) => {
+    let dragging = false;
+    let startX = 0;
+    let originalLeft = 0;
+    const movable = bar.dataset.draggable === '1';
+
+    bar.addEventListener('pointerdown', (event) => {
+      if (!movable || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      dragging = true;
+      startX = event.clientX;
+      originalLeft = parseFloat(bar.style.left) || 0;
+      bar.setPointerCapture(event.pointerId);
+      bar.classList.add('is-dragging');
+      event.preventDefault();
+    });
+
+    bar.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      bar.style.left = Math.max(0, originalLeft + event.clientX - startX) + 'px';
+    });
+
+    const finish = async (event) => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('is-dragging');
+      const days = Math.round((event.clientX - startX) / pxPerDay);
+      if (!days) {
+        bar.style.left = originalLeft + 'px';
+        return;
+      }
+      try {
+        const response = await fetch(bar.dataset.shiftUrl, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken()},
+          body: JSON.stringify({days: days}),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) {
+          showToast(data.message || 'Could not move the task.', 'error', 7000);
+          bar.style.left = originalLeft + 'px';
+          return;
+        }
+        window.location.reload();
+      } catch (error) {
+        showToast('Could not move the task. Check that the app is running.', 'error', 7000);
+        bar.style.left = originalLeft + 'px';
+      }
+    };
+
+    const cancel = () => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('is-dragging');
+      bar.style.left = originalLeft + 'px';
+    };
+
+    bar.addEventListener('pointerup', finish);
+    bar.addEventListener('pointercancel', cancel);
+  });
+})();
+</script>
+<script>
+(() => {
+  const button = document.getElementById('gantt-export-png');
+  if (!button) return;
+
+  const loadImage = (url) => new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Could not load the Gantt SVG.'));
+    image.src = url;
+  });
+
+  button.addEventListener('click', async () => {
+    const objectUrls = [];
+    button.disabled = true;
+    try {
+      const response = await fetch(button.dataset.svgUrl, {
+        headers: {'Accept': 'image/svg+xml'},
+      });
+      if (!response.ok) throw new Error('Could not load the Gantt chart.');
+      const svgText = await response.text();
+      const svgUrl = URL.createObjectURL(
+        new Blob([svgText], {type: 'image/svg+xml;charset=utf-8'}),
+      );
+      objectUrls.push(svgUrl);
+      const image = await loadImage(svgUrl);
+      const width = image.naturalWidth || image.width;
+      const height = image.naturalHeight || image.height;
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas is not available.');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!pngBlob) throw new Error('Could not create the PNG.');
+      const pngUrl = URL.createObjectURL(pngBlob);
+      objectUrls.push(pngUrl);
+      const link = document.createElement('a');
+      link.href = pngUrl;
+      link.download = `${button.dataset.filename || 'project-gantt'}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      showToast('Gantt chart exported as PNG.', 'success');
+      setTimeout(() => objectUrls.forEach((url) => URL.revokeObjectURL(url)), 2000);
+    } catch (error) {
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+      showToast('Could not export the Gantt chart as PNG.', 'error', 7000);
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
+</script>
+<script>
+(() => {
+  const input = document.getElementById('task-filter');
+  if (!input) return;
+  const rows = Array.from(document.querySelectorAll('#tasks tr.task-row'));
+  const empty = document.getElementById('task-filter-empty');
+  if (!rows.length) return;
+  input.addEventListener('input', () => {
+    const query = input.value.trim().toLowerCase();
+    let visible = 0;
+    rows.forEach((row) => {
+      const haystack = (row.dataset.search || '').toLowerCase();
+      const match = !query || haystack.includes(query);
+      row.style.display = match ? '' : 'none';
+      if (match) visible += 1;
+    });
+    if (empty) empty.style.display = visible ? 'none' : '';
+  });
+})();
+</script>
+{% endblock %}

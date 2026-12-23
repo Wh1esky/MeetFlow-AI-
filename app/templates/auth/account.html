@@ -2,10 +2,30 @@
 {% block title %}Your account{% endblock %}
 
 {% block content %}
-<div class="max-w-xl w-full">
-  <div class="mb-8">
+<div class="max-w-xl w-full mx-auto space-y-6">
+  <div class="page-masthead">
     <h1 class="page-title">Your account</h1>
     <p class="page-subtitle">Signed in as <strong>{{ current_user.username }}</strong> ({{ current_user.role }}).</p>
+  </div>
+
+  <div class="card p-6 lg:p-8" id="aliases">
+    <h2 class="section-title mb-2">Task owner names</h2>
+    <p class="text-sm text-gray-500 mb-5">
+      Tasks whose owner matches your login name or an alias below appear under My tasks.
+      Enter one name per line, or separate names with commas.
+    </p>
+    <form method="POST" action="{{ url_for('auth.account_aliases') }}" class="space-y-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      <div>
+        <label for="owner_aliases" class="label">Aliases</label>
+        <textarea id="owner_aliases" name="owner_aliases" rows="3" class="input-field"
+                  placeholder="e.g. xie, 谢, 主办方工作人员">{{ current_user.owner_aliases or '' }}</textarea>
+        <p class="hint">Your login name <strong>{{ current_user.username }}</strong> is always matched. Case and extra spaces are ignored.</p>
+      </div>
+      <div class="flex justify-end">
+        <button type="submit" class="btn-primary">{{ icon('save', 'w-4 h-4') }} Save aliases</button>
+      </div>
+    </form>
   </div>
 
   <div class="card p-6 lg:p-8">

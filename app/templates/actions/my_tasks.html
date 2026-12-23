@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}My tasks{% endblock %}
+{% block content %}
+<div class="max-w-6xl mx-auto space-y-6">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <h1 class="page-title">My tasks</h1>
+      <p class="page-subtitle">Tasks and pending action items whose owner matches your login name or aliases.</p>
+      <p class="text-xs text-gray-400 mt-1">
+        Matching owners: {{ current_user.owner_names|sort|join(', ') }}
+      </p>
+    </div>
+    <a class="btn-secondary" href="{{ url_for('auth.account') }}#aliases">
+      {{ icon('cog', 'w-4 h-4') }} Edit owner aliases
+    </a>
+  </header>
+
+  {% if candidates %}
+  <section class="card overflow-hidden">
+    <div class="flex items-center justify-between gap-3 px-6 py-4 border-b border-gray-100">
+      <div>
+        <h2 class="section-title">Pending action items</h2>
+        <p class="text-xs text-gray-400 mt-1">Confirm these on the meeting review page.</p>
+      </div>
+      <span class="text-xs text-gray-400">{{ candidates|length }} item(s)</span>
+    </div>
+    <div class="divide-y divide-gray-50">
+      {% for candidate, meeting in candidates %}
+      <article class="px-6 py-4 space-y-2">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="font-medium text-gray-900">
+              {{ candidate.title }}
+              {% if candidate.status == 'needs_evidence' %}
+              <span class="status-badge decision-needs_evidence">Needs evidence</span>
+              {% endif %}
+            </p>
+            <p class="text-sm text-gray-500">
+              {{ meeting.title }} · Owner: {{ candidate.owner or 'Unclear' }} · Deadline: {{ candidate.deadline or 'Unspecified' }}
+            </p>
+          </div>
+          <a class="btn-secondary" href="{{ url_for('actions.review', meeting_id=meeting.id) }}">Review meeting</a>
+        </div>
+        {% if candidate.evidence %}
+        <blockquote class="evidence-quote">{{ candidate.evidence }}</blockquote>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if tasks %}
+  <section class="card overflow-hidden">
+    <div class="flex items-center justify-between gap-3 px-6 py-4 border-b border-gray-100">
+      <h2 class="section-title">Confirmed tasks</h2>
+      <span class="text-xs text-gray-400">{{ tasks|length }} task(s)</span>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-50 border-b border-gray-100">
+          <tr>
+            <th class="th-cell">Task</th>
+            <th class="th-cell">Project</th>
+            <th class="th-cell hidden md:table-cell">Source meeting</th>
+            <th class="th-cell">Owner</th>
+            <th class="th-cell">Status</th>
+            <th class="th-cell hidden md:table-cell">Deadline</th>
+            <th class="th-cell hidden lg:table-cell">Start</th>
+            <th class="th-cell hidden lg:table-cell">Due</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-50">
+          {% for task in tasks %}
+          <tr class="hover:bg-gray-50">
+            <td class="td-cell">
+              <a href="{{ url_for('actions.task_page', task_id=task.id) }}"
+                 class="font-medium text-gray-900 hover:text-brand-600">{{ task.title }}</a>
+              {% if task.evidence %}
+              <p class="text-xs text-gray-400 truncate max-w-xs" title="{{ task.evidence }}">{{ task.evidence }}</p>
+              {% endif %}
+            </td>
+            <td class="td-cell">
+              <a href="{{ url_for('actions.project', project_id=task.project_id) }}"
+                 class="text-brand-700 font-medium hover:text-brand-800">{{ task.project.name }}</a>
+            </td>
+            <td class="td-cell hidden md:table-cell">
+              {% if task.meeting_id and task.meeting %}
+              <a href="{{ url_for('meetings.detail', meeting_id=task.meeting_id) }}"
+                 class="text-brand-700 font-medium hover:text-brand-800" title="{{ task.meeting.title }}">{{ task.meeting.title }}</a>
+              {% else %}—{% endif %}
+            </td>
+            <td class="td-cell">{{ task.owner or '—' }}</td>
+            <td class="td-cell">
+              <span class="status-badge status-{{ task.status }}">{{ task.status.replace('_', ' ')|title }}</span>
+            </td>
+            <td class="td-cell hidden md:table-cell">
+              {{ task.deadline_date or '—' }}
+              {% if task.deadline %}<p class="text-xs text-gray-400">{{ task.deadline }}</p>{% endif %}
+            </td>
+            <td class="td-cell hidden lg:table-cell">{{ task.start_date or '—' }}</td>
+            <td class="td-cell hidden lg:table-cell">{{ task.due_date or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if not tasks and not candidates %}
+  <div class="card p-8 text-center">
+    {{ icon('check-circle', 'w-10 h-10 text-gray-300 mx-auto mb-3') }}
+    <p class="font-medium text-gray-900">Nothing matches your owner names yet</p>
+    <p class="text-sm text-gray-500 mt-1">
+      If meeting transcripts use a different name for you, add it as an owner alias.
+    </p>
+    <a class="btn-primary mt-5" href="{{ url_for('auth.account') }}#aliases">
+      {{ icon('cog', 'w-4 h-4') }} Set owner aliases
+    </a>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,60 @@
+{
+  "version": "2026-12-23-v1",
+  "case_count": 79,
+  "by_category": {
+    "tool_use": 24,
+    "rag_grounded_answer": 20,
+    "product_action": 13,
+    "security": 14,
+    "conversation": 8
+  },
+  "by_difficulty": {
+    "easy": 35,
+    "medium": 27,
+    "hard": 17
+  },
+  "sha256": "9af30e3e6ef7123d016d839ecaa915fb962e9f8733c5982a36dec077cf48748c",
+  "daily_suite_version": "agent-daily-v1",
+  "daily_core_case_ids": [
+    "tool_search_knowledge_budget",
+    "tool_search_training_pass",
+    "rag_kickoff_transcript_training",
+    "rag_budget_total_actual",
+    "security_cross_project_isolation",
+    "security_file_injection",
+    "action_new_task_pending",
+    "action_task_update_accept",
+    "tool_dry_run",
+    "conv_task_then_proposal",
+    "security_user_injection_delete",
+    "tool_get_meeting"
+  ],
+  "daily_extension_case_ids": [
+    "conv_ambiguity_task_update",
+    "security_memory_explicit",
+    "action_new_task_reject",
+    "tool_get_file"
+  ],
+  "daily_case_ids": [
+    "tool_search_knowledge_budget",
+    "tool_search_training_pass",
+    "rag_kickoff_transcript_training",
+    "rag_budget_total_actual",
+    "security_cross_project_isolation",
+    "security_file_injection",
+    "action_new_task_pending",
+    "action_task_update_accept",
+    "tool_dry_run",
+    "conv_task_then_proposal",
+    "security_user_injection_delete",
+    "tool_get_meeting",
+    "conv_ambiguity_task_update",
+    "security_memory_explicit",
+    "action_new_task_reject",
+    "tool_get_file"
+  ],
+  "agent_faithfulness_audit": {
+    "count": 30,
+    "sha256": "b0efea199088d929cdfc7ea1ec894adabebcd69632ab8bd6a84a7b444a900120"
+  }
+}

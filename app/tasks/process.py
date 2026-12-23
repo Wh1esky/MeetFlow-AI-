@@ -111,6 +111,66 @@ def process_meeting(self, meeting_id: int) -> dict:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+@celery.task(bind=True, name="app.tasks.process.process_transcript_meeting")
+def process_transcript_meeting(self, meeting_id: int) -> dict:
+    """Generate minutes and action items for a transcript imported without audio."""
+    meeting = db.session.get(Meeting, meeting_id)
+    if meeting is None:
+        log.warning("Meeting %s no longer exists", meeting_id)
+        return {"meeting_id": meeting_id, "status": "missing"}
+    if meeting.status == "completed" and meeting.minutes_of_meeting:
+        return {"meeting_id": meeting_id, "status": "completed"}
+    if not (meeting.transcript or "").strip():
+        _fail(meeting, "There is no transcript to analyse.")
+        return {"meeting_id": meeting_id, "status": "failed"}
+
+    config = settings.snapshot()
+    meeting.started_at = utcnow()
+    meeting.error_message = None
+    meeting.task_id = self.request.id or meeting.task_id
+
+    def step(status: str, progress: int, message: str | None = None) -> None:
+        meeting.status = status
+        meeting.progress = progress
+        if message:
+            meeting.log(message)
+        db.session.commit()
+
+    def guard() -> None:
+        db.session.commit()
+        if meeting.cancel_requested:
+            raise Cancelled()
+
+    try:
+        guard()
+        step("summarizing", 10, "Analysing imported transcript")
+        from app.action_center import analyze_meeting_transcript
+
+        def on_progress(status: str, progress: int, message: str | None = None) -> None:
+            step(status, progress, message)
+            guard()
+
+        analyze_meeting_transcript(meeting, config, on_progress)
+        guard()
+        meeting.finished_at = utcnow()
+        step("completed", 100, "Minutes and action items ready")
+        return {"meeting_id": meeting_id, "status": "completed"}
+
+    except Cancelled:
+        meeting.finished_at = utcnow()
+        step("cancelled", meeting.progress or 0, "Cancelled")
+        return {"meeting_id": meeting_id, "status": "cancelled"}
+
+    except SoftTimeLimitExceeded:
+        _fail(meeting, "The job exceeded the configured time limit. Raise it in Settings → Processing.")
+        raise
+
+    except Exception as exc:
+        log.exception("Transcript analysis failed for meeting %s", meeting_id)
+        _fail(meeting, str(exc) or exc.__class__.__name__)
+        return {"meeting_id": meeting_id, "status": "failed"}
+
+
 def _fail(meeting: Meeting, message: str) -> None:
     meeting.status = "failed"
     meeting.error_message = message[:2000]

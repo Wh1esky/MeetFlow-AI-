@@ -23,7 +23,7 @@ class OpenAICompatibleLLM:
             base_url=base_url, api_key=api_key or "not-needed", timeout=timeout, max_retries=3
         )
 
-    def complete(self, system: str, user: str) -> str:
+    def complete_with_usage(self, system: str, user: str) -> tuple[str, dict]:
         response = self._client.chat.completions.create(
             model=self.model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -35,6 +35,24 @@ class OpenAICompatibleLLM:
         content = (response.choices[0].message.content or "").strip()
         if not content:
             raise RuntimeError("The LLM returned an empty response.")
+        usage = getattr(response, "usage", None)
+        details = getattr(usage, "prompt_tokens_details", None) if usage else None
+        return content, {
+            "requests": 1,
+            "input_tokens": int(getattr(usage, "prompt_tokens", 0) or 0)
+            if usage else 0,
+            "output_tokens": int(getattr(usage, "completion_tokens", 0) or 0)
+            if usage else 0,
+            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0)
+            if usage else 0,
+            "cache_read_tokens": int(
+                getattr(details, "cached_tokens", 0) or 0
+            ) if details else 0,
+            "cache_write_tokens": 0,
+        }
+
+    def complete(self, system: str, user: str) -> str:
+        content, _ = self.complete_with_usage(system, user)
         return content
 
     def check(self) -> str:

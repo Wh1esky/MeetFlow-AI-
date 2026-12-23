@@ -1,0 +1,9 @@
+{
+  "version": "holdout-v1",
+  "sha256": "6089520f8a57e5ade448c7fc673d9ca1750b778e051793c5e291f93d41587aee",
+  "status": "locked",
+  "locked_at": "2026-12-23T05:52:26+00:00",
+  "unsealed_at": null,
+  "reason": "initial lock for low-cost release workflow",
+  "history": []
+}

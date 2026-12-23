@@ -2,9 +2,9 @@
 {% block title %}Upload{% endblock %}
 
 {% block content %}
-<div class="max-w-2xl w-full">
+<div class="max-w-2xl w-full mx-auto">
 
-  <div class="mb-8">
+  <div class="page-masthead">
     <h1 class="page-title">Upload a recording</h1>
     <p class="page-subtitle">Audio or video. Transcription and minutes run in the background.</p>
   </div>
@@ -23,7 +23,7 @@
 
       <div class="mb-6">
         <label class="label">Recording</label>
-        <div class="relative border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer"
+        <div class="relative border-2 border-dashed rounded-lg p-8 text-center transition-colors cursor-pointer"
              :class="dragging ? 'border-brand-400 bg-brand-50' : 'border-gray-200 hover:border-gray-300 bg-gray-50'"
              @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
              @drop.prevent="handleDrop($event)" @click="$refs.fileInput.click()">
@@ -65,7 +65,7 @@
         <div class="progress-track"><div class="progress-bar" :style="`width:${percent}%`"></div></div>
       </div>
 
-      <div class="bg-blue-50 rounded-xl p-4 mb-6 flex gap-3">
+      <div class="bg-blue-50 rounded-lg p-4 mb-6 flex gap-3">
         {{ icon('info', 'w-5 h-5 text-blue-500 flex-shrink-0 mt-0.5') }}
         <div class="text-sm text-blue-700">
           <p class="font-medium">Large recordings are fine</p>

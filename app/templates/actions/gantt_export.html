@@ -1,0 +1,90 @@
+{% set padding = 24 %}
+{% set label_width = 240 %}
+{% set title_height = 64 %}
+{% set axis_height = gantt_axis_height %}
+{% set row_height = gantt_row_height %}
+{% set rows_height = row_height * (gantt_rows|length) %}
+{% set table_top = padding + title_height %}
+{% set timeline_x = padding + label_width %}
+{% set legend_top = table_top + axis_height + rows_height + 18 %}
+{% set legend_height = 24 %}
+{% set svg_width = padding * 2 + label_width + timeline_width %}
+{% set svg_height = legend_top + legend_height + padding %}
+{% set bar_height = 32 %}
+<svg xmlns="http://www.w3.org/2000/svg" width="{{ svg_width }}" height="{{ svg_height }}" viewBox="0 0 {{ svg_width }} {{ svg_height }}" role="img" font-family="'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif">
+  <title>{{ project.name }} - Gantt chart</title>
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <text x="{{ padding }}" y="{{ padding + 20 }}" font-family="'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif" font-size="18" font-weight="600" fill="#17262a">{{ project.name }}</text>
+  <text x="{{ padding }}" y="{{ padding + 42 }}" font-size="11" fill="#5b6c71">Schedule · {{ gantt_start }} → {{ gantt_end }} · {{ zoom|capitalize }} view</text>
+  <rect x="{{ padding }}" y="{{ table_top }}" width="{{ label_width + timeline_width }}" height="20" fill="#e9efed"/>
+  <rect x="{{ padding }}" y="{{ table_top + 20 }}" width="{{ label_width + timeline_width }}" height="{{ axis_height - 20 }}" fill="#f4f7f5"/>
+  <text x="{{ padding + 12 }}" y="{{ table_top + 30 }}" font-size="11" font-weight="600" fill="#344a4f">Task</text>
+  <line x1="{{ padding }}" y1="{{ table_top + 20 }}" x2="{{ svg_width - padding }}" y2="{{ table_top + 20 }}" stroke="#d4dedf" stroke-width="1"/>
+  {% for month in gantt_months %}
+  <line x1="{{ timeline_x + month.left }}" y1="{{ table_top }}" x2="{{ timeline_x + month.left }}" y2="{{ table_top + axis_height + rows_height }}" stroke="#d4dedf" stroke-width="1"/>
+  <text x="{{ timeline_x + month.left + 4 }}" y="{{ table_top + 14 }}" font-size="11" font-weight="600" fill="#344a4f">{{ month.label }}</text>
+  {% endfor %}
+  {% for day in gantt_days %}
+  {% if day.is_today %}
+  <rect x="{{ timeline_x + day.left }}" y="{{ table_top + 20 }}" width="{{ day.width }}" height="{{ axis_height - 20 }}" fill="#f5e8e9"/>
+  {% elif day.weekend %}
+  <rect x="{{ timeline_x + day.left }}" y="{{ table_top + 20 }}" width="{{ day.width }}" height="{{ axis_height - 20 }}" fill="#eef3f0"/>
+  {% endif %}
+  <text x="{{ timeline_x + day.left + day.width / 2 }}" y="{{ table_top + 31 }}" text-anchor="middle" font-size="9.5" font-weight="600" fill="{{ '#a63c46' if day.is_today else '#344a4f' }}">{{ day.weekday }}</text>
+  <text x="{{ timeline_x + day.left + day.width / 2 }}" y="{{ table_top + 42 }}" text-anchor="middle" font-size="10" fill="{{ '#a63c46' if day.is_today else '#5b6c71' }}">{{ day.label }}</text>
+  {% endfor %}
+  {% for day in gantt_days %}
+  {% if day.weekend %}
+  <rect x="{{ timeline_x + day.left }}" y="{{ table_top + axis_height }}" width="{{ day.width }}" height="{{ rows_height }}" fill="#eef3f0"/>
+  {% endif %}
+  {% endfor %}
+  <defs>
+    <marker id="gantt-export-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6d6d66"/>
+    </marker>
+  </defs>
+  {% for row in gantt_rows %}
+  {% set row_y = table_top + axis_height + row.index * row_height %}
+  {% set mine = row.task.id in my_task_ids %}
+  {% set risk = row.task.id in risk_task_ids %}
+  <line x1="{{ padding }}" y1="{{ row_y }}" x2="{{ svg_width - padding }}" y2="{{ row_y }}" stroke="#e3eaeb" stroke-width="1"/>
+  {% if mine %}
+  <rect x="{{ padding }}" y="{{ row_y + 8 }}" width="3" height="{{ row_height - 16 }}" rx="1.5" fill="#c87c22"/>
+  {% endif %}
+  <text x="{{ padding + 10 }}" y="{{ row_y + 22 }}" font-size="12.5" font-weight="600" fill="#17262a">{% if mine %}★ {% endif %}{{ row.task.title|truncate(16, True, '…') }}</text>
+  <text x="{{ padding + 10 }}" y="{{ row_y + 38 }}" font-size="10.5" fill="{{ '#a63c46' if risk else '#5b6c71' }}">{{ (row.task.owner or 'Unassigned')|truncate(16, True, '…') }}{% if risk %} · Risk{% endif %}</text>
+  {% if row.left is not none %}
+  <rect x="{{ timeline_x + row.left }}" y="{{ row_y + (row_height - bar_height) / 2 }}" width="{{ row.width }}" height="{{ bar_height }}" rx="6" fill="{{ '#2e6e58' if row.task.status == 'completed' else ('#c87c22' if row.task.date_locked else '#12647a') }}" stroke="{{ '#a63c46' if risk else ('#235845' if row.task.status == 'completed' else ('#9a5c15' if row.task.date_locked else '#0b4a5a')) }}" stroke-width="{{ '1.5' if risk else '1' }}"/>
+  {% if row.width >= 96 %}
+  <text x="{{ timeline_x + row.left + 8 }}" y="{{ row_y + row_height / 2 + 4 }}" font-size="10.5" font-weight="600" fill="#ffffff">{% if mine %}★ {% endif %}{{ row.task.start_date.strftime('%m-%d') }} – {{ row.task.due_date.strftime('%m-%d') }}</text>
+  {% endif %}
+  {% else %}
+  <text x="{{ timeline_x + 10 }}" y="{{ row_y + row_height / 2 + 4 }}" font-size="10.5" fill="#5b6c71">Unscheduled</text>
+  {% endif %}
+  {% endfor %}
+  <g transform="translate({{ timeline_x }} {{ table_top }})">
+    {% for line in gantt_lines %}
+    <path d="{{ line.path }}" fill="none" stroke="#6d6d66" stroke-width="1.35" stroke-linejoin="round" marker-end="url(#gantt-export-arrow)"/>
+    {% endfor %}
+  </g>
+  {% if today_left is not none %}
+  <line x1="{{ timeline_x + today_left }}" y1="{{ table_top + axis_height }}" x2="{{ timeline_x + today_left }}" y2="{{ table_top + axis_height + rows_height }}" stroke="#a63c46" stroke-width="1.5"/>
+  <circle cx="{{ timeline_x + today_left }}" cy="{{ table_top + axis_height }}" r="4" fill="#a63c46"/>
+  <text x="{{ timeline_x + today_left + 7 }}" y="{{ table_top + axis_height + 11 }}" font-size="9" font-weight="700" fill="#a63c46">Today</text>
+  {% endif %}
+  <g transform="translate({{ padding }} {{ legend_top + 12 }})" font-size="10" fill="#5b6c71">
+    <rect x="0" y="-8" width="10" height="10" rx="3" fill="#12647a"/>
+    <text x="16" y="1">Planned</text>
+    <rect x="86" y="-8" width="10" height="10" rx="3" fill="#c87c22"/>
+    <text x="102" y="1">Locked</text>
+    <rect x="172" y="-8" width="10" height="10" rx="3" fill="#2e6e58"/>
+    <text x="188" y="1">Completed</text>
+    <rect x="278" y="-8" width="10" height="10" rx="3" fill="#ffffff" stroke="#a63c46" stroke-width="2"/>
+    <text x="294" y="1">Deadline risk</text>
+    <text x="404" y="1" fill="#9a5c15">★ My task</text>
+    {% if today_left is not none %}
+    <line x1="490" y1="-8" x2="490" y2="2" stroke="#a63c46" stroke-width="1.5"/>
+    <text x="498" y="1">Today</text>
+    {% endif %}
+  </g>
+</svg>

@@ -10,28 +10,27 @@ from dataclasses import dataclass
 from app.extensions import db
 from app.security import decrypt, encrypt
 
-DEFAULT_MINUTES_PROMPT = """You are an expert meeting analyst. Given a meeting transcript, produce \
-well-structured Minutes of Meeting in Markdown using exactly these sections:
+DEFAULT_MINUTES_PROMPT = """你是一名专业的会议分析师。请根据会议转写，用简体中文生成结构清晰的会议纪要（Markdown），并严格包含以下章节：
 
-## Summary
-A concise 2-4 sentence overview.
+## 会议摘要
+用 2-4 句话概括会议内容。
 
-## Attendees
-Names or speaker labels present, with roles when stated. Write "Not specified" if unknown.
+## 参会人员
+列出转写中出现的姓名或发言人标签；如果提到角色或职位，也一并写出。未知时写“未说明”。
 
-## Key Discussion Points
-Bullet list of the main topics.
+## 关键讨论
+用项目符号列出主要议题。
 
-## Decisions Made
-Numbered list of decisions reached. Write "None recorded" if there were none.
+## 决策事项
+用编号列表列出已达成的决策；没有则写“未记录”。
 
-## Action Items
-A table with columns: | Task | Owner | Due date |
+## 行动项
+用表格呈现，列为：| 任务 | 负责人 | 截止日期 |
 
-## Next Steps
-What happens after this meeting.
+## 下一步
+说明会后将发生什么。
 
-Use only information present in the transcript. Never invent names, dates or commitments."""
+只使用转写中明确出现的信息，不要编造姓名、日期或承诺。"""
 
 
 @dataclass(frozen=True)
@@ -67,15 +66,63 @@ SETTINGS: tuple[Setting, ...] = (
             "Exact model id as the provider expects it.", env="LLM_MODEL"),
     Setting("llm_temperature", "llm", "Temperature", "number", "0.2",
             "Lower values give more consistent minutes."),
-    Setting("llm_max_output_tokens", "llm", "Max output tokens", "number", "4000"),
+    Setting("llm_max_output_tokens", "llm", "Max output tokens", "number", "4000",
+            "Total output budget per call. Reasoning models such as deepseek-flash also spend it on "
+            "thinking; raise it (for example to 16000) if answers come back empty."),
     Setting("llm_timeout_seconds", "llm", "Request timeout (seconds)", "number", "300"),
+
+    # ── Assistant ─────────────────────────────────────────────────────────
+    Setting("embedding_enabled", "assistant", "Enable semantic search", "bool", "false",
+            "Optional. When disabled or unavailable, FTS5 keyword search still works.",
+            env="EMBEDDING_ENABLED"),
+    Setting("embedding_base_url", "assistant", "Embedding base URL", "url", "",
+            "OpenAI-compatible /embeddings endpoint. Leave blank to reuse the LLM base URL.",
+            env="EMBEDDING_BASE_URL"),
+    Setting("embedding_api_key", "assistant", "Embedding API key", "password", "",
+            "Leave blank to reuse the LLM API key.", env="EMBEDDING_API_KEY"),
+    Setting("embedding_model", "assistant", "Embedding model", "text", "",
+            "Required when semantic search is enabled, for example text-embedding-3-small.",
+            env="EMBEDDING_MODEL"),
+    Setting("retrieval_candidate_k", "assistant", "Retrieval candidate pool", "number", "50",
+            "Chunks recalled from keyword and semantic search before fusion/reranking (30-50 recommended)."),
+    Setting("retrieval_rerank_k", "assistant", "Retrieval rerank keep", "number", "10",
+            "Chunks kept after reranking before per-source limits and final cut (8-10 recommended)."),
+    Setting("retrieval_context_expansion", "assistant", "Expand neighbouring chunks", "bool", "true",
+            "For summary, method, reason and comparison questions, include neighbouring chunks "
+            "from the same source before reranking."),
+    Setting("retrieval_per_source_limit", "assistant", "Max chunks per source", "number", "3",
+            "Cap how many chunks one file or meeting may contribute to the final context."),
+    Setting("retrieval_keyword_weight", "assistant", "Keyword/BM25 retrieval weight", "number", "0.3",
+            "RRF weight for FTS5/BM25 candidates (RAG_base uses 0.3 BM25)."),
+    Setting("retrieval_dense_weight", "assistant", "Dense retrieval weight", "number", "0.4",
+            "RRF weight for dense embedding candidates (RAG_base uses 0.4 dense)."),
+    Setting("retrieval_sparse_enabled", "assistant", "Enable BGE-M3 learned sparse", "bool", "false",
+            "Requires the embedding service to expose /v1/sparse. Falls back to FTS/dense when unavailable."),
+    Setting("retrieval_sparse_weight", "assistant", "Learned-sparse retrieval weight", "number", "0.3",
+            "RRF weight for BGE-M3 learned-sparse candidates (RAG_base uses 0.3)."),
+    Setting("retrieval_reranker", "assistant", "Retrieval reranker", "select", "auto",
+            "auto uses the cross-encoder endpoint when configured and otherwise preserves "
+            "the RRF order; lexical is an opt-in local reranker; none disables reranking.",
+            choices=(("auto", "Auto"), ("cross_encoder", "Cross-Encoder endpoint"),
+                     ("lexical", "Local lexical"), ("none", "None"))),
+    Setting("rerank_base_url", "assistant", "Cross-encoder rerank base URL", "url", "",
+            "Optional OpenAI/Cohere/Jina-compatible /rerank endpoint. Only used when the "
+            "reranker mode is auto or cross_encoder.", env="RERANK_BASE_URL"),
+    Setting("rerank_api_key", "assistant", "Cross-encoder rerank API key", "password", "",
+            "Optional key for the rerank endpoint.", env="RERANK_API_KEY"),
+    Setting("rerank_model", "assistant", "Cross-encoder rerank model", "text", "",
+            "Required only when a cross-encoder endpoint is configured.", env="RERANK_MODEL"),
+    Setting("assistant_async_indexing", "assistant", "Index files in background", "bool", "false",
+            "Use a running Celery worker for project-file indexing. "
+            "Requires the broker and worker configured for this deployment."),
 
     # ── Speech ────────────────────────────────────────────────────────────
     Setting("speech_provider", "speech", "Active provider", "select", "deepgram",
             "Only the selected provider is used for transcription.",
             choices=SPEECH_PROVIDERS, env="SPEECH_PROVIDER"),
-    Setting("speech_language", "speech", "Language", "text", "",
-            "ISO code such as en or hi. Leave blank to auto-detect."),
+    Setting("speech_language", "speech", "Language", "text", "zh",
+            "ISO code such as en, hi or zh. Defaults to zh (Simplified Chinese). "
+            "Leave blank to let the provider auto-detect."),
     Setting("diarization_enabled", "speech", "Speaker diarization", "bool", "true",
             "Label who said what. Improves attribution of decisions and action items."),
 
@@ -143,10 +190,11 @@ SETTINGS: tuple[Setting, ...] = (
 )
 
 BY_KEY = {s.key: s for s in SETTINGS}
-GROUPS = ("llm", "speech", "processing", "storage")
+GROUPS = ("llm", "assistant", "speech", "processing", "storage")
 
 LLM_PRESETS = (
     ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("DeepSeek", "https://api.deepseek.com", "deepseek-chat"),
     ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
     ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
     ("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
@@ -192,14 +240,6 @@ def get_int(key: str) -> int:
         return int(float(get(key)))
     except (TypeError, ValueError):
         return int(float(spec.default)) if spec and spec.default else 0
-
-
-def get_float(key: str) -> float:
-    spec = BY_KEY.get(key)
-    try:
-        return float(get(key))
-    except (TypeError, ValueError):
-        return float(spec.default) if spec and spec.default else 0.0
 
 
 def get_bool(key: str) -> bool:

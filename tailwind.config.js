@@ -6,12 +6,13 @@ module.exports = {
     extend: {
       colors: {
         brand: {
-          50: '#eef2ff', 100: '#e0e7ff', 200: '#c7d2fe', 300: '#a5b4fc',
-          400: '#818cf8', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca',
+          50: '#eef7f9', 100: '#d9eaee', 200: '#b9d7de', 300: '#8ebbc5',
+          400: '#5e97a5', 500: '#2d7b8f', 600: '#12647a', 700: '#0b4a5a',
+          800: '#083b48',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'Segoe UI', 'system-ui', '-apple-system', 'Roboto', 'Helvetica Neue', 'sans-serif'],
+        sans: ['Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'system-ui', '-apple-system', 'Roboto', 'Helvetica Neue', 'sans-serif'],
         mono: ['ui-monospace', 'SFMono-Regular', 'Consolas', 'Liberation Mono', 'monospace'],
       },
     },

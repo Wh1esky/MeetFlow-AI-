@@ -76,3 +76,18 @@ def test_a_saved_secret_can_be_removed_from_the_screen(signed_in, app):
     )
     with app.app_context():
         assert settings.get("deepgram_api_key") == ""
+
+
+def test_chinese_is_the_default_output_language(app):
+    assert "简体中文" in settings.DEFAULT_MINUTES_PROMPT
+    assert settings.get("speech_language") == "zh"
+
+
+def test_assistant_settings_tab_renders(signed_in, app):
+    response = signed_in.get("/admin/settings?tab=assistant")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "Enable semantic search" in html
+    assert "Index files in background" in html
+    assert settings.get_bool("embedding_enabled") is False

@@ -68,9 +68,3 @@ def decrypt(value: str) -> str:
     except InvalidToken:
         return ""
 
-
-def mask(value: str) -> str:
-    """Render a secret for display without revealing it."""
-    if not value:
-        return ""
-    return f"{'•' * 8}{value[-4:]}" if len(value) > 8 else "•" * 8

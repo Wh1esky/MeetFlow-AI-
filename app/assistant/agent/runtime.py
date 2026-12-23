@@ -1,0 +1,288 @@
+"""PydanticAI run loop and result conversion for the Project Assistant."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any
+
+# Keep local logs and test output free of the framework banner.
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
+
+from flask import current_app
+from pydantic import BaseModel
+from pydantic_ai import Agent
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.usage import UsageLimits
+
+from app.extensions import db
+from app.models import Meeting, User
+from app.action_center import Project, ProjectMeeting
+from app.assistant.agent.deps import ProjectAgentDeps
+from app.assistant.agent.instructions import build_instructions
+from app.assistant.agent.intent import precheck_message
+from app.assistant.agent.memory import build_memory_capabilities
+from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
+from app.assistant.agent.sources import build_source_url
+from app.assistant.agent.tools import READ_TOOLS
+from app.assistant.models import AssistantMessage
+
+
+class AssistantAgentError(RuntimeError):
+    """A user-facing failure while running the PydanticAI assistant."""
+
+
+class AssistantAnswer(BaseModel):
+    """The final structured answer and the source indexes it cites."""
+
+    answer: str
+    citations: list[int] = []
+
+
+_KNOWN_MEMORY_TOOLS = {"read_memory", "search_memory", "write_memory", "delete_memory"}
+_TOOL_NAMES = {tool.__name__ for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]} | _KNOWN_MEMORY_TOOLS
+_MAX_HISTORY_MESSAGES = 10
+
+
+def _load_model(snapshot: dict) -> OpenAIChatModel:
+    base_url = (snapshot.get("llm_base_url") or "").strip()
+    api_key = (snapshot.get("llm_api_key") or "").strip()
+    model_name = (snapshot.get("llm_model") or "").strip()
+    if not base_url or not api_key or not model_name:
+        raise AssistantAgentError("The LLM provider is not configured.")
+    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
+    return OpenAIChatModel(model_name, provider=provider)
+
+
+def _model_settings(snapshot: dict) -> dict[str, Any]:
+    def number(key: str, default):
+        value = snapshot.get(key)
+        try:
+            return type(default)(value) if value not in (None, "") else default
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "temperature": number("llm_temperature", 0.2),
+        "max_tokens": number("llm_max_output_tokens", 4000),
+        "timeout": number("llm_timeout_seconds", 300.0),
+    }
+
+
+def _build_message_history(conversation_id: int) -> list:
+    rows = (
+        AssistantMessage.query
+        .filter_by(conversation_id=conversation_id)
+        .order_by(AssistantMessage.id.desc())
+        .limit(_MAX_HISTORY_MESSAGES)
+        .all()
+    )
+    rows.reverse()
+    history = []
+    for row in rows:
+        content = (row.content or "").strip()
+        if not content:
+            continue
+        if row.role == "user":
+            history.append(ModelRequest(parts=[UserPromptPart(content=content)]))
+        elif row.role == "assistant":
+            history.append(ModelResponse(parts=[TextPart(content=content)]))
+    return history
+
+
+def _tool_trace(result) -> list[dict[str, Any]]:
+    trace = []
+    by_call: dict[str, dict[str, Any]] = {}
+    for message in result.all_messages():
+        if isinstance(message, ModelResponse):
+            for part in message.parts:
+                if not isinstance(part, ToolCallPart) or part.tool_name not in _TOOL_NAMES:
+                    continue
+                arguments = part.args
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except (TypeError, ValueError):
+                        arguments = {"raw": arguments}
+                item = {
+                    "name": part.tool_name,
+                    "arguments": arguments or {},
+                    "outcome": "pending",
+                }
+                trace.append(item)
+                by_call[part.tool_call_id] = item
+        elif isinstance(message, ModelRequest):
+            for part in message.parts:
+                if not isinstance(part, ToolReturnPart):
+                    continue
+                item = by_call.get(part.tool_call_id)
+                if item is None:
+                    continue
+                item["outcome"] = part.outcome
+                content = part.content
+                if isinstance(content, dict):
+                    if "ok" in content:
+                        item["ok"] = bool(content.get("ok"))
+                    if content.get("proposal_id") is not None:
+                        item["proposal_id"] = content.get("proposal_id")
+                    sources = content.get("sources")
+                    if isinstance(sources, list):
+                        item["source_refs"] = [
+                            source.get("ref") for source in sources
+                            if isinstance(source, dict) and source.get("ref")
+                        ]
+                else:
+                    item["ok"] = part.outcome == "success"
+    return trace
+
+
+def _citation_values(value) -> list[int]:
+    result = []
+    for item in value or []:
+        if isinstance(item, bool):
+            continue
+        try:
+            number = int(item)
+        except (TypeError, ValueError):
+            continue
+        if number not in result:
+            result.append(number)
+    return result
+
+
+def _usage_dict(usage) -> dict[str, int]:
+    return {
+        "requests": int(getattr(usage, "requests", 0) or 0),
+        "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+        "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
+        "cache_read_tokens": int(getattr(usage, "cache_read_tokens", 0) or 0),
+        "cache_write_tokens": int(getattr(usage, "cache_write_tokens", 0) or 0),
+    }
+
+
+def _run_context(project_id: int, meeting_id: int | None, user_id: int) -> tuple[Project, Meeting | None]:
+    project = db.session.get(Project, project_id)
+    if project is None:
+        raise AssistantAgentError("Project not found.")
+    user = db.session.get(User, user_id)
+    if user is None or (not user.is_admin and project.user_id != user.id):
+        raise AssistantAgentError("You do not have access to this project.")
+    meeting = None
+    if meeting_id is not None:
+        link = ProjectMeeting.query.filter_by(project_id=project_id, meeting_id=meeting_id).first()
+        if link is None or link.meeting is None:
+            raise AssistantAgentError("Meeting not found in this project.")
+        meeting = link.meeting
+    return project, meeting
+
+
+def run_assistant_agent(
+    *,
+    project_id: int,
+    meeting_id: int | None,
+    conversation_id: int,
+    user_id: int,
+    question: str,
+    request_id: str = "",
+) -> dict[str, Any]:
+    """Run one PydanticAI agent turn and return content ready for persistence."""
+    question = (question or "").strip()
+    if not question:
+        raise AssistantAgentError("Please enter a question.")
+
+    project, meeting = _run_context(project_id, meeting_id, user_id)
+    precheck = precheck_message(question)
+    if precheck.blocked_reason:
+        return {
+            "answer": precheck.blocked_reason,
+            "citations": [],
+            "sources": [],
+            "tool_calls": [],
+            "proposal_ids": [],
+            "blocked": True,
+            "usage": {
+                "requests": 0, "input_tokens": 0, "output_tokens": 0,
+                "total_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+            },
+        }
+
+    from app import settings
+
+    snapshot = settings.snapshot()
+    model = _load_model(snapshot)
+    model_settings = _model_settings(snapshot)
+    deps = ProjectAgentDeps(
+        user_id=user_id,
+        project_id=project.id,
+        meeting_id=meeting_id,
+        conversation_id=conversation_id,
+        request_id=request_id,
+        allow_memory_write=precheck.allow_memory_write,
+        allow_memory_delete=precheck.allow_memory_delete,
+    )
+    agent = Agent(
+        model,
+        deps_type=ProjectAgentDeps,
+        output_type=AssistantAnswer,
+        instructions=build_instructions(project, meeting),
+        tools=[*READ_TOOLS, *PROPOSAL_TOOLS],
+        capabilities=build_memory_capabilities(current_app.config["DATA_DIR"]),
+        model_settings=model_settings,
+        max_tool_concurrency=1,
+        retries=1,
+        name="Project Assistant",
+    )
+    history = _build_message_history(conversation_id)
+    timeout = model_settings["timeout"]
+    try:
+        result = agent.run_sync(
+            question,
+            deps=deps,
+            message_history=history or None,
+            usage_limits=UsageLimits(request_limit=6, tool_calls_limit=12),
+            timeout=timeout,
+        )
+    except Exception as exc:
+        raise AssistantAgentError(f"The assistant model failed: {exc}") from exc
+
+    output = result.output
+    if not isinstance(output, AssistantAnswer):
+        raise AssistantAgentError("The assistant returned an unsupported response.")
+    answer = (output.answer or "").strip()
+    if not answer:
+        raise AssistantAgentError("The assistant returned an empty answer.")
+
+    citations = _citation_values(output.citations)
+    for match in re.findall(r"\[(\d+)\]", answer):
+        number = int(match)
+        if number not in citations:
+            citations.append(number)
+    citations = [
+        number for number in dict.fromkeys(citations)
+        if deps.sources.by_index(number) is not None
+    ]
+
+    sources = deps.sources.cited(citations) if citations else deps.sources.all()
+    for source in sources:
+        source["url"] = build_source_url(source)
+    return {
+        "answer": answer,
+        "citations": citations,
+        "sources": sources,
+        "tool_calls": _tool_trace(result),
+        "proposal_ids": list(deps.proposal_ids),
+        "blocked": False,
+        "usage": _usage_dict(result.usage),
+    }

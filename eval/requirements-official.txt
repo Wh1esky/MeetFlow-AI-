@@ -1,0 +1,6 @@
+# Official BFCL evaluation environment (install in a separate .venv-bfcl).
+bfcl-eval==2026.3.23
+soundfile==0.14.0
+# API-Bank upstream Level-1 evaluator dependencies (use the same env).
+rouge==1.0.1
+nltk==3.10.4

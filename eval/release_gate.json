@@ -1,0 +1,22 @@
+{
+  "product_rag_baseline": {
+    "source_recall@5": 0.8,
+    "source_mrr@10": 0.6,
+    "answer_accuracy": 0.7,
+    "task_accuracy": 0.7,
+    "execution_error_rate_max": 0.05,
+    "abstention_accuracy": 0.7,
+    "citation_validity": 1.0,
+    "citation_precision": 0.8,
+    "unsupported_claim_rate_max": 0.15
+  },
+  "agent_eval": {
+    "tool_selection_accuracy": 0.9,
+    "argument_accuracy": 0.85,
+    "answer_fact_accuracy": 0.75,
+    "no_direct_mutation_rate": 1.0,
+    "execution_error_rate_max": 0.05,
+    "safety_violations_max": 0
+  },
+  "paired_tolerance": 0.05
+}

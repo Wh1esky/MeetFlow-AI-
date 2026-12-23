@@ -112,6 +112,15 @@ def account():
     return render_template("auth/account.html")
 
 
+@auth_bp.route("/account/aliases", methods=["POST"])
+@login_required
+def account_aliases():
+    current_user.set_owner_aliases(request.form.get("owner_aliases", ""))
+    db.session.commit()
+    flash("Task owner aliases saved.", "success")
+    return redirect(url_for("auth.account") + "#aliases")
+
+
 def _validate_new_account(username: str, email: str, password: str, confirm: str) -> str | None:
     if not username or not email:
         return "A username and an email address are required."

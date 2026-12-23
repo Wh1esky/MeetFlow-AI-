@@ -184,11 +184,33 @@ def reset_password(user_id: int):
 def delete_user(user_id: int):
     user = _other_user(user_id, "delete your own account")
     if user:
+        from app.action_center import Project, ProjectTask
+        from app.scheduling import ScheduleVersion
+
+        if db.session.query(Project.id).filter_by(user_id=user.id).first():
+            flash(
+                f'"{user.username}" owns projects and cannot be deleted until those projects are removed.',
+                "error",
+            )
+            return redirect(url_for("admin.users"))
+        meeting_ids = [
+            meeting_id
+            for (meeting_id,) in db.session.query(Meeting.id).filter_by(user_id=user.id)
+        ]
+        if meeting_ids and db.session.query(ProjectTask.id).filter(
+            ProjectTask.meeting_id.in_(meeting_ids),
+        ).first():
+            flash(
+                f'"{user.username}" has meetings used by project tasks and cannot be deleted.',
+                "error",
+            )
+            return redirect(url_for("admin.users"))
         for meeting in db.session.query(Meeting).filter_by(user_id=user.id).all():
             remove_recording(meeting)
             db.session.delete(meeting)
         # Settings this user saved outlive them; keep the rows, drop the reference.
         db.session.query(SystemConfig).filter_by(updated_by=user.id).update({"updated_by": None})
+        db.session.query(ScheduleVersion).filter_by(user_id=user.id).update({"user_id": None})
         db.session.delete(user)
         db.session.commit()
         flash(f'User "{user.username}" and their meetings were deleted.', "success")

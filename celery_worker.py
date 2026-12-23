@@ -10,5 +10,6 @@ flask_app = create_app()
 
 import app.tasks.maintenance  # noqa: E402,F401
 import app.tasks.process  # noqa: E402,F401
+import app.tasks.assistant  # noqa: E402,F401
 
 __all__ = ["celery", "flask_app"]

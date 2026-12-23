@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ file.filename }}{% endblock %}
+{% block content %}
+<div class="max-w-4xl w-full mx-auto">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div class="min-w-0">
+      <p class="text-xs text-gray-400 mb-2">
+        <a href="{{ url_for('actions.project', project_id=project.id) }}" class="hover:text-gray-600">{{ project.name }}</a>
+        <span>/</span>
+        <a href="{{ url_for('assistant.project_files', project_id=project.id) }}" class="hover:text-gray-600">Files</a>
+        <span>/</span>
+        <span class="break-all">{{ file.filename }}</span>
+      </p>
+      <h1 class="page-title break-words">{{ file.filename }}</h1>
+      <p class="page-subtitle">Extracted text and chunks used by the Assistant.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <a class="btn-secondary" href="{{ url_for('assistant.download_project_file', file_id=file.id) }}">
+        {{ icon('download', 'w-4 h-4') }} Download
+      </a>
+      <form method="post" action="{{ url_for('assistant.reindex_project_file', file_id=file.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn-secondary">{{ icon('refresh', 'w-4 h-4') }} Reindex</button>
+      </form>
+      <form method="post" action="{{ url_for('assistant.delete_project_file_route', file_id=file.id) }}"
+            onsubmit="return confirm('Delete this file and its index?')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn-danger">{{ icon('trash', 'w-4 h-4') }} Delete</button>
+      </form>
+    </div>
+  </header>
+
+  {% if file.status == 'failed' %}
+  <div class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 flex gap-3">
+    {{ icon('alert', 'w-5 h-5 text-red-500 flex-shrink-0 mt-0.5') }}
+    <div class="text-sm text-red-700 min-w-0">
+      <p class="font-medium">This file could not be indexed</p>
+      <p class="mt-0.5 break-words">{{ file.error_message or 'Unknown indexing error.' }}</p>
+    </div>
+  </div>
+  {% endif %}
+
+  <section class="card overflow-hidden mb-6">
+    <div class="px-6 py-4 border-b border-gray-100">
+      <h2 class="section-title">Details</h2>
+    </div>
+    <dl class="grid sm:grid-cols-2 gap-x-6 gap-y-4 p-6 text-sm">
+      <div>
+        <dt class="text-gray-500">Status</dt>
+        <dd class="mt-1"><span class="status-badge status-{{ file.status }}">{{ file.status|capitalize }}</span></dd>
+      </div>
+      <div>
+        <dt class="text-gray-500">Size</dt>
+        <dd class="mt-1">{{ file.file_size|filesize }}</dd>
+      </div>
+      <div>
+        <dt class="text-gray-500">Uploaded</dt>
+        <dd class="mt-1">{{ file.created_at.strftime('%d %b %Y, %H:%M') if file.created_at }}</dd>
+      </div>
+      <div>
+        <dt class="text-gray-500">Chunks</dt>
+        <dd class="mt-1">{{ chunks|length }}</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="card overflow-hidden">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+      <h2 class="section-title">Extracted chunks</h2>
+      <span class="text-xs text-gray-400">{{ chunks|length }} chunk{{ '' if chunks|length == 1 else 's' }}</span>
+    </div>
+    {% if chunks %}
+    <div class="assistant-chunks">
+      {% for chunk in chunks %}
+      <article class="assistant-chunk" id="chunk-{{ chunk.id }}">
+        <div class="assistant-chunk__head">
+          <span>Chunk {{ loop.index }}</span>
+          <span>{{ chunk_labels.get(chunk.id, '') }}</span>
+        </div>
+        <pre class="assistant-chunk__text">{{ chunk.text }}</pre>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="p-6">
+      <p class="text-sm text-gray-500">No text has been indexed from this file yet.</p>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

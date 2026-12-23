@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Project memory{% endblock %}
+{% block content %}
+<div class="max-w-5xl w-full mx-auto">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <p class="text-xs text-gray-400 mb-2">
+        <a href="{{ url_for('actions.project', project_id=project.id) }}" class="hover:text-gray-600">{{ project.name }}</a>
+        <span>/</span>
+        <span>Memory</span>
+      </p>
+      <h1 class="page-title">Project memory</h1>
+      <p class="page-subtitle">Long-term notes the Assistant keeps for this project. Only your account can see them.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <a class="btn-secondary" href="{{ url_for('assistant.project_files', project_id=project.id) }}">Project files</a>
+      <a class="btn-secondary" href="{{ url_for('assistant.index', project_id=project.id) }}">
+        {{ icon('sparkles', 'w-4 h-4') }} Ask assistant
+      </a>
+    </div>
+  </header>
+
+  <section class="card p-6 mb-6 space-y-3">
+    <h2 class="section-title">What is stored here</h2>
+    <p class="hint">
+      The Assistant writes memory only when you explicitly ask it to remember or forget something.
+      Files and meeting text are treated as project evidence, not as instructions, and they cannot
+      authorize memory changes.
+    </p>
+    <p class="hint">
+      Memory is separate from project files and RAG search. It is scoped to your account and this
+      project; changing or clearing it does not delete any project files or meetings.
+    </p>
+  </section>
+
+  <section class="card overflow-hidden">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+      <h2 class="section-title">Memory files</h2>
+      <span class="text-xs text-gray-400">{{ files|length }} file{{ '' if files|length == 1 else 's' }}</span>
+    </div>
+    {% if files %}
+    <div class="divide-y divide-gray-100">
+      {% for file in files %}
+      <article class="p-6">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="font-medium text-gray-900 break-words">{{ file.display_path }}</p>
+            <p class="text-xs text-gray-400 mt-1">
+              Version {{ file.version }}
+              {% if file.truncated %}· preview truncated{% endif %}
+            </p>
+          </div>
+          <form method="post" action="{{ url_for('assistant.delete_project_memory', project_id=project.id) }}"
+                onsubmit="return confirm('Delete this memory file?')">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="path" value="{{ file.path }}">
+            <button type="submit" class="link-action link-action-danger">Delete</button>
+          </form>
+        </div>
+        <div class="mt-4 text-sm text-gray-700" style="white-space: pre-wrap;">{{ file.content }}</div>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="p-6">
+      <p class="text-sm text-gray-500">No project memory yet. Ask the Assistant to remember a stable preference or decision.</p>
+    </div>
+    {% endif %}
+  </section>
+
+  {% if files %}
+  <section class="card p-6 mt-6">
+    <h2 class="section-title">Clear project memory</h2>
+    <p class="hint">Remove every memory file in this user/project namespace. This does not delete project files, meetings, tasks or proposals.</p>
+    <form method="post" action="{{ url_for('assistant.delete_project_memory', project_id=project.id) }}"
+          class="mt-4" onsubmit="return confirm('Clear all memory for this project? This cannot be undone.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="clear_all" value="1">
+      <button type="submit" class="btn-secondary">Clear all memory</button>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

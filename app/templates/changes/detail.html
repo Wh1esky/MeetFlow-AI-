@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}Change set{% endblock %}
+{% block content %}
+<div class="max-w-5xl mx-auto space-y-6">
+  <header class="page-masthead space-y-3">
+    <p class="text-xs text-gray-400">Change set</p>
+    <h1 class="page-title">{{ change_set.project.name }}</h1>
+    <p class="page-subtitle">
+      From
+      {% if change_set.meeting %}
+        <a class="text-brand-700 font-medium" href="{{ url_for('actions.review', meeting_id=change_set.meeting.id) }}">{{ change_set.meeting.title }}</a>
+      {% else %}
+        a deleted meeting
+      {% endif %}
+      {% if change_set.created_at %}· created {{ change_set.created_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
+    </p>
+    <div class="flex flex-wrap items-center gap-3">
+      <a class="btn-secondary" href="{{ url_for('actions.project', project_id=change_set.project_id) }}">Open project</a>
+      {% if change_set.meeting %}
+      <a class="btn-secondary" href="{{ url_for('meetings.detail', meeting_id=change_set.meeting.id) }}">Open minutes</a>
+      {% endif %}
+      <span class="status-badge decision-{{ change_set.status }}">{{ change_set.status|capitalize }}</span>
+    </div>
+  </header>
+
+  <section class="card p-4 flex flex-wrap gap-4 text-sm">
+    <span><strong>{{ counts.pending }}</strong> pending</span>
+    <span><strong>{{ counts.needs_evidence }}</strong> needs evidence</span>
+    <span><strong>{{ counts.accepted }}</strong> accepted</span>
+    <span><strong>{{ counts.rejected }}</strong> rejected</span>
+    <span class="text-gray-500">Nothing is applied to the project until you accept an item. Rejecting leaves the historical task untouched.</span>
+  </section>
+
+  {% for change in change_set.changes %}
+  <article class="card p-5 space-y-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="change-badge {{ change.type_class }}">{{ change.type_label }}</span>
+      <span class="status-badge decision-{{ change.status }}">{{ change.status|capitalize }}</span>
+      <span class="text-xs text-gray-400">Confidence: {{ change.confidence }}</span>
+    </div>
+
+    {% if change.change_type == 'new' %}
+    <div>
+      <p class="font-semibold">{{ change.title }}</p>
+      <p class="text-sm text-gray-500">
+        Owner:
+        {{ change.candidate.owner if change.candidate and change.candidate.owner else (change.data.get('owner') or 'Unclear') }}
+        · Deadline:
+        {{ change.candidate.deadline if change.candidate and change.candidate.deadline else (change.data.get('deadline') or 'Unspecified') }}
+      </p>
+    </div>
+    {% elif change.change_type == 'duplicate' %}
+    <div>
+      <p class="font-semibold">{{ change.title }}</p>
+      <p class="text-sm text-gray-500">
+        This looks similar to the existing task
+        <span class="font-medium text-gray-700">{{ change.task.title if change.task else (change.data.get('existing_title') or '—') }}</span>.
+      </p>
+    </div>
+    {% elif change.change_type in ['title_changed', 'owner_changed', 'due_changed', 'delayed'] %}
+    <div>
+      <p class="font-semibold">{{ change.title }}</p>
+      <p class="text-sm">
+        <span class="text-gray-500">{{ change.field_label }}:</span>
+        <span class="change-value-old">{{ change.data.get('old') or '(empty)' }}</span>
+        <span class="text-gray-400">→</span>
+        <span class="font-medium text-gray-900">{{ change.data.get('new') }}</span>
+      </p>
+    </div>
+    {% elif change.change_type in ['completed', 'cancelled'] %}
+    <div>
+      <p class="font-semibold">{{ change.title }}</p>
+      <p class="text-sm text-gray-500">Current status: {{ change.task.status if change.task else '—' }}</p>
+    </div>
+    {% endif %}
+
+    {% if change.evidence %}
+    <blockquote class="evidence-quote">{{ change.evidence }}</blockquote>
+    {% endif %}
+
+    {% if change.change_type == 'duplicate' and change.status == 'pending' %}
+    <p class="hint">Merging marks the action item as merged into the task. Keeping it separate leaves it pending on the meeting review page.</p>
+    {% elif change.change_type == 'new' and change.status == 'pending' %}
+    <p class="hint">Creating a task uses the title, owner, deadline and quote above. Without a duration the task stays unscheduled.</p>
+    {% endif %}
+    {% if change.status == 'needs_evidence' %}
+    <p class="text-sm text-amber-700">The quoted text was not found exactly in the transcript. This change cannot be applied; reject it and record the change manually if it is real.</p>
+    {% endif %}
+
+    {% if change.status in ['pending', 'needs_evidence'] %}
+    <div class="flex flex-wrap gap-3 items-end">
+      {% if change.status == 'pending' %}
+      {% if change.change_type == 'new' %}
+      <form method="post" action="{{ url_for('changes.accept', change_id=change.id) }}" class="flex flex-wrap gap-2 items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="text-xs text-gray-500">Duration (working days)
+          <input class="input-field" style="width: 6rem" type="number" min="1" name="duration_days" placeholder="optional">
+        </label>
+        <label class="text-xs text-gray-500">Deadline date
+          <input class="input-field" style="width: 10rem" type="date" name="deadline_date">
+        </label>
+        <button class="btn-primary">{{ icon('check-circle', 'w-4 h-4') }} Create task</button>
+      </form>
+      {% elif change.change_type in ['due_changed', 'delayed'] %}
+      <form method="post" action="{{ url_for('changes.accept', change_id=change.id) }}" class="flex flex-wrap gap-2 items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="text-xs text-gray-500">New deadline date
+          <input class="input-field" style="width: 10rem" type="date" name="deadline_date">
+        </label>
+        <button class="btn-primary">{{ icon('check-circle', 'w-4 h-4') }} Apply</button>
+      </form>
+      {% else %}
+      <form method="post" action="{{ url_for('changes.accept', change_id=change.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn-primary">
+          {{ icon('check-circle', 'w-4 h-4') }}
+          {% if change.change_type == 'duplicate' %}Merge into task
+          {% elif change.change_type in ['title_changed', 'owner_changed'] %}Apply
+          {% else %}Accept{% endif %}
+        </button>
+      </form>
+      {% endif %}
+      {% endif %}
+      <form method="post" action="{{ url_for('changes.reject', change_id=change.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn-secondary">
+          {{ icon('x-circle', 'w-4 h-4') }}
+          {% if change.change_type == 'duplicate' %}Keep separate{% else %}Reject{% endif %}
+        </button>
+      </form>
+    </div>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="text-sm text-gray-500">This change set has no items.</p>
+  {% endfor %}
+</div>
+{% endblock %}

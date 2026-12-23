@@ -7,6 +7,8 @@ build/
 
 # Virtual environments
 .venv/
+.venv-bfcl/
+.venv-tau/
 venv/
 env/
 ENV/
@@ -19,10 +21,21 @@ ENV/
 # Local data (databases, uploads, logs, keys)
 instance/
 data/
+mom-data/
 *.db
 *.sqlite3
 *.log
 logs/
+
+# Public benchmark fixtures used by the reproducible Agent evaluation
+!eval/data/
+!eval/data/**
+
+# Generated evaluation outputs may contain model output or benchmark fixture values.
+# Keep only the evaluation code and public fixtures under eval/data/ in Git.
+eval/results/
+eval/official_bfcl/
+eval/official_tau2/
 
 # Celery
 celerybeat-schedule*

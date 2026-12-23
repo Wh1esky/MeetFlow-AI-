@@ -46,9 +46,9 @@
 {% endmacro %}
 
 {% block content %}
-<div class="max-w-3xl w-full" x-data="{ tab: '{{ active_tab }}', provider: '{{ values.speech_provider }}' }">
+<div class="max-w-3xl w-full mx-auto" x-data="{ tab: '{{ active_tab }}', provider: '{{ values.speech_provider }}' }">
 
-  <div class="mb-8">
+  <div class="page-masthead">
     <h1 class="page-title">Settings</h1>
     <p class="page-subtitle">
       Everything the app needs, stored on this machine. Keys are encrypted at rest and never leave it.
@@ -56,7 +56,7 @@
   </div>
 
   <div class="flex border-b border-gray-200 mb-6 overflow-x-auto">
-    {% for group, label in [('llm','LLM provider'),('speech','Speech provider'),
+    {% for group, label in [('llm','LLM provider'),('assistant','Assistant'),('speech','Speech provider'),
                             ('processing','Processing'),('storage','Storage')] %}
     <button @click="tab = '{{ group }}'" class="tab-button flex-none"
             :class="tab === '{{ group }}' ? 'tab-active' : 'tab-idle'">{{ label }}</button>
@@ -106,7 +106,7 @@
       {% endfor %}
 
       {% if group == 'speech' %}
-      <div x-show="provider === 'local_whisper'" x-cloak class="bg-blue-50 rounded-xl p-4 flex gap-3">
+      <div x-show="provider === 'local_whisper'" x-cloak class="bg-blue-50 rounded-lg p-4 flex gap-3">
         {{ icon('info', 'w-5 h-5 text-blue-500 flex-shrink-0 mt-0.5') }}
         <p class="text-sm text-blue-700">
           Local Whisper needs no API key and sends nothing to the internet, apart from downloading the

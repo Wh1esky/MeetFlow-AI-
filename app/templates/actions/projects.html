@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Projects & actions{% endblock %}
+{% block content %}
+<div class="max-w-5xl mx-auto space-y-8">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <h1 class="page-title">Projects & actions</h1>
+      <p class="page-subtitle">Turn meeting transcripts into evidence-backed tasks and schedules.</p>
+    </div>
+    <a class="btn-secondary" href="{{ url_for('actions.my_tasks') }}">
+      {{ icon('clipboard', 'w-4 h-4') }} My tasks
+    </a>
+  </header>
+  <section class="card p-6 space-y-4">
+    <h2 class="section-title">Import a transcript</h2>
+    <form method="post" action="{{ url_for('actions.import_transcript') }}" enctype="multipart/form-data" class="space-y-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input class="input-field" name="title" placeholder="Meeting title">
+      <input class="input-field" name="meeting_id" placeholder="Optional Tencent Meeting meeting ID">
+      <input class="input-field" name="record_file_id" placeholder="Tencent Meeting record file ID (required for CLI fetch)">
+      <input class="input-field" type="file" name="transcript_file" accept=".txt,.json,.md">
+      <textarea class="input-field" name="transcript" rows="4" placeholder="Or paste transcript text"></textarea>
+      <button class="btn-primary">Import and review</button>
+    </form>
+  </section>
+  <section class="card p-6 space-y-4">
+    <h2 class="section-title">Projects</h2>
+    <form method="post" action="{{ url_for('actions.create_project') }}" class="flex gap-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input class="input-field flex-1" name="name" required placeholder="New project name">
+      <button class="btn-primary">Create project</button>
+    </form>
+    <ul class="divide-y">
+      {% for project in projects %}
+      <li>
+        <a class="project-row" href="{{ url_for('actions.project', project_id=project.id) }}">
+          <span class="project-name text-brand-700 font-medium">{{ project.name }}</span>
+          <span class="project-meta">{{ project.tasks|length }} tasks</span>
+          <span class="project-open">Open &rarr;</span>
+        </a>
+      </li>
+      {% else %}
+      <li class="py-3 text-gray-500">No projects yet.</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

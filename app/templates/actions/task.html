@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Edit task{% endblock %}
+{% block content %}
+<div class="max-w-3xl mx-auto space-y-6">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <p class="text-sm text-gray-400 mb-2">
+        <a href="{{ url_for('actions.project', project_id=project.id) }}" class="hover:text-gray-600">{{ project.name }}</a>
+        <span>/</span>
+        <span>Task</span>
+      </p>
+      <h1 class="page-title">{{ task.title }}</h1>
+      <p class="page-subtitle">Edit the task and its scheduling constraints.</p>
+    </div>
+    <form method="post" action="{{ url_for('actions.delete_task', task_id=task.id) }}"
+          onsubmit="return confirm('Delete this task? This cannot be undone.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn-danger">{{ icon('trash', 'w-4 h-4') }} Delete task</button>
+    </form>
+  </header>
+
+  <form method="post" action="{{ url_for('actions.edit_task', task_id=task.id) }}" class="card p-6 space-y-5">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <div>
+      <label class="label" for="title">Title</label>
+      <input class="input-field" id="title" name="title" value="{{ task.title }}" required>
+    </div>
+
+    <div>
+      <label class="label" for="owner">Owner</label>
+      <input class="input-field" id="owner" name="owner" value="{{ task.owner or '' }}">
+    </div>
+
+    <div>
+      <label class="label" for="status">Status</label>
+      <select class="input-field" id="status" name="status">
+        <option value="pending" {{ 'selected' if task.status == 'pending' }}>Pending</option>
+        <option value="in_progress" {{ 'selected' if task.status == 'in_progress' }}>In progress</option>
+        <option value="completed" {{ 'selected' if task.status == 'completed' }}>Completed</option>
+        <option value="cancelled" {{ 'selected' if task.status == 'cancelled' }}>Cancelled</option>
+      </select>
+    </div>
+
+    <div>
+      <label class="label" for="deadline">Deadline note (from the meeting)</label>
+      <input class="input-field" id="deadline" name="deadline" value="{{ task.deadline or '' }}" placeholder="e.g. next Friday">
+    </div>
+
+    <div>
+      <label class="label" for="deadline_date">Deadline date (used for scheduling)</label>
+      <input class="input-field" type="date" id="deadline_date" name="deadline_date" value="{{ task.deadline_date.isoformat() if task.deadline_date else '' }}">
+      <p class="hint">The AI does not set this date automatically. Confirm it here; scheduling warns when the computed due date passes it.</p>
+    </div>
+
+    <div>
+      <label class="label" for="duration_days">Duration (working days)</label>
+      <input class="input-field" type="number" min="1" id="duration_days" name="duration_days" value="{{ task.duration_days or '' }}">
+      <p class="hint">Leave empty to keep the task unscheduled.</p>
+    </div>
+
+    <div>
+      <label class="label" for="depends_on_id">Depends on</label>
+      <select class="input-field" id="depends_on_id" name="depends_on_id">
+        <option value="">None</option>
+        {% for item in dependencies %}
+        <option value="{{ item.id }}" {{ 'selected' if task.depends_on_id == item.id }}>{{ item.title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="space-y-2">
+      <p class="label">Dates</p>
+      <div class="flex flex-wrap gap-4">
+        <label class="text-sm">Start date
+          <input class="input-field" type="date" name="start_date" value="{{ task.start_date.isoformat() if task.start_date else '' }}">
+        </label>
+        <label class="text-sm">Due date
+          <input class="input-field" type="date" name="due_date" value="{{ task.due_date.isoformat() if task.due_date else '' }}">
+        </label>
+      </div>
+      <label class="flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" name="date_locked" value="1" {{ 'checked' if task.date_locked }} class="w-4 h-4 text-brand-600 rounded border-gray-300">
+        Lock dates (keep them when recalculating)
+      </label>
+      <p class="hint">Changing a start or due date locks the task automatically, just like dragging a Gantt bar. Clear both dates to unlock. Locked dates are kept and checked for conflicts when recalculating.</p>
+    </div>
+
+    <div class="flex items-center justify-between gap-3 pt-2 border-t border-gray-100">
+      <a class="btn-secondary" href="{{ url_for('actions.project', project_id=project.id) }}">Back to project</a>
+      <button class="btn-primary">{{ icon('save', 'w-4 h-4') }} Save task</button>
+    </div>
+  </form>
+
+  <section class="card p-6 space-y-3">
+    <h2 class="section-title">Source meeting</h2>
+    {% if task.meeting %}
+    <p class="text-sm text-gray-600">
+      {{ task.meeting.title }} ·
+      <a class="text-brand-700 font-medium" href="{{ url_for('meetings.detail', meeting_id=task.meeting.id) }}">Open minutes &amp; transcript</a>
+    </p>
+    {% else %}
+    <p class="text-sm text-gray-500">No source meeting is linked to this task.</p>
+    {% endif %}
+    {% if task.evidence %}
+    <blockquote class="evidence-quote">{{ task.evidence }}</blockquote>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

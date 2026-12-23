@@ -1,0 +1,130 @@
+{
+  "collected_at": "2026-12-21",
+  "policy": "Public benchmark gold labels and automated product tests only; no manually labeled project dataset.",
+  "datasets": [
+    {
+      "id": "rgb_zh_refine",
+      "benchmark": "RGB",
+      "revision": "65ec39e40e7dc9abb50e9bf1b4f32be3f6f16615",
+      "source": "https://github.com/chen700564/RGB",
+      "license": "CC BY-NC-SA 4.0",
+      "included": true,
+      "used_by": ["eval.rag_eval"],
+      "files": [
+        {
+          "path": "rgb/zh_refine.json",
+          "url": "https://raw.githubusercontent.com/chen700564/RGB/master/data/zh_refine.json",
+          "bytes": 3893494,
+          "sha256": "7a5c7547dcfa1b83429b53a41644453508f820f502d3817312cbf8051afb4563"
+        },
+        {
+          "path": "rgb/readme.md",
+          "url": "https://raw.githubusercontent.com/chen700564/RGB/master/readme.md"
+        },
+        {
+          "path": "rgb/LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/chen700564/RGB/master/LICENSE.txt"
+        }
+      ],
+      "notes": "300 JSONL examples with id, query, answer list, positive passages and negative passages. The evaluation uses the first N examples only."
+    },
+    {
+      "id": "beir_scifact",
+      "benchmark": "BEIR SciFact",
+      "revision": "beir-cellar/beir@ef83d29307061c65d04b035b4f4e7c18bd8374af; allenai/scifact@68b98a56d93e0f9da0d2aab4e6c3294699a0f72e",
+      "source": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+      "license": "SciFact: claims and annotations CC BY 4.0; abstracts ODC-By 1.0; code Apache-2.0 (see beir_scifact/LICENSE.md)",
+      "included": true,
+      "used_by": ["eval.retrieval_eval"],
+      "files": [
+        {
+          "path": "beir_scifact/scifact.zip",
+          "bytes": 2816079,
+          "sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"
+        },
+        {
+          "path": "beir_scifact/scifact/corpus.jsonl",
+          "bytes": 8106566,
+          "sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6"
+        },
+        {
+          "path": "beir_scifact/scifact/queries.jsonl",
+          "bytes": 209731,
+          "sha256": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313"
+        },
+        {
+          "path": "beir_scifact/scifact/qrels/test.tsv",
+          "bytes": 5389,
+          "sha256": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+        }
+      ],
+      "notes": "Full 5,183-document corpus and 300 test queries with qrels. Retrieval evaluation is chunk-level through the application's FTS5 search."
+    },
+    {
+      "id": "bfcl_v4_simple_python",
+      "benchmark": "BFCL v4",
+      "revision": "ShishirPatil/gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "source": "https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard",
+      "license": "Apache-2.0",
+      "included": true,
+      "used_by": ["eval.tool_calling_eval"],
+      "files": [
+        {
+          "path": "bfcl/BFCL_v4_simple_python.json",
+          "url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/main/berkeley-function-call-leaderboard/bfcl_eval/data/BFCL_v4_simple_python.json",
+          "bytes": 283274,
+          "sha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991"
+        },
+        {
+          "path": "bfcl/BFCL_v4_simple_python_answer.json",
+          "url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/main/berkeley-function-call-leaderboard/bfcl_eval/data/possible_answer/BFCL_v4_simple_python.json",
+          "bytes": 63627,
+          "sha256": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc"
+        }
+      ],
+      "notes": "400 simple_python cases and possible answers. The local probe uses the application's native tool-calling runtime; official BFCL results use the separate bfcl-eval environment and are reported separately."
+    },
+    {
+      "id": "api_bank_level_1_samples",
+      "benchmark": "API-Bank",
+      "revision": "AlibabaResearch/DAMO-ConvAI@faf754671f5b850e1b4d1ff870db37a6a2480df6",
+      "source": "https://github.com/AlibabaResearch/DAMO-ConvAI/tree/main/api-bank",
+      "license": "Apache-2.0",
+      "included": true,
+      "used_by": [],
+      "files": [
+        {
+          "path": "api_bank/AddAgenda-level-1-1.jsonl",
+          "url": "https://raw.githubusercontent.com/AlibabaResearch/DAMO-ConvAI/main/api-bank/lv1-lv2-samples/level-1-given-desc/AddAgenda-level-1-1.jsonl",
+          "bytes": 1574,
+          "sha256": "1cd20b3cabdea2a7237fdbcbca615d6e54b8bd3aa5d9d4cdcb69e7956f201c33"
+        },
+        {
+          "path": "api_bank/AddAgenda-level-1-2.jsonl",
+          "url": "https://raw.githubusercontent.com/AlibabaResearch/DAMO-ConvAI/main/api-bank/lv1-lv2-samples/level-1-given-desc/AddAgenda-level-1-2.jsonl",
+          "bytes": 1521,
+          "sha256": "757247188a06a0ca87b7e3bd2601b3f74a12c992d886d83144da50a7612bee4a"
+        }
+      ],
+      "notes": "Two legacy level-1 samples retained for reference. The current API-Bank Level-1 evaluator uses an external official checkout; these two files do not drive that run."
+    }
+  ],
+  "not_included": [
+    {
+      "benchmark": "MIRACL",
+      "reason": "The Chinese corpus is large; the local retrieval slot uses BEIR SciFact. The adapter can be added without changing the app API."
+    },
+    {
+      "benchmark": "CRUD-RAG / CRAG",
+      "reason": "Chinese RAG is covered by RGB for this local evaluation pass; other RAG benchmarks use the same adapter contract."
+    },
+    {
+      "benchmark": "tau-bench",
+      "reason": "One custom retail smoke was run through an external tau2-bench checkout; full text-v1 is not run."
+    },
+    {
+      "benchmark": "ALCE / QMSum / MeetingBank",
+      "reason": "Optional citation and meeting benchmarks; not run in this pass."
+    }
+  ]
+}

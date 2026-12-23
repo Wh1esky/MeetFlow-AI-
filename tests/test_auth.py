@@ -89,3 +89,23 @@ def test_deleting_a_user_who_saved_settings_succeeds(signed_in, app):
     assert db.session.get(User, other.id) is None
     assert db.session.query(Meeting).count() == 0
     assert settings.get("llm_model") == "gpt-4o-mini"
+
+
+def test_deleting_a_user_who_owns_projects_is_blocked(signed_in, app):
+    from app.action_center import Project
+
+    other = User(username="owner2", email="owner2@example.com", role="user", is_active=True)
+    other.set_password("longenough")
+    db.session.add(other)
+    db.session.commit()
+    db.session.add(Project(user_id=other.id, name="Their project"))
+    db.session.commit()
+
+    response = signed_in.post(f"/admin/users/{other.id}/delete")
+
+    assert response.status_code == 302
+    assert db.session.get(User, other.id) is not None
+    assert db.session.query(Project).count() == 1
+    with signed_in.session_transaction() as session:
+        flashes = session.get("_flashes", [])
+    assert any("owns projects" in message for _, message in flashes)

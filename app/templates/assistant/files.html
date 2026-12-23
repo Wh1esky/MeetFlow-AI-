@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Project files{% endblock %}
+{% block content %}
+<div class="max-w-5xl w-full mx-auto">
+  <header class="page-masthead flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <p class="text-xs text-gray-400 mb-2">
+        <a href="{{ url_for('actions.project', project_id=project.id) }}" class="hover:text-gray-600">{{ project.name }}</a>
+        <span>/</span>
+        <span>Files</span>
+      </p>
+      <h1 class="page-title">Project files</h1>
+      <p class="page-subtitle">Upload project documents so the Assistant can search them with citations.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {% if embedding_enabled %}
+      <form method="post" action="{{ url_for('assistant.index_project_embeddings', project_id=project.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn-secondary">{{ icon('refresh', 'w-4 h-4') }} Index embeddings</button>
+      </form>
+      {% endif %}
+      <a class="btn-secondary" href="{{ url_for('assistant.project_memory', project_id=project.id) }}">Memory</a>
+      <a class="btn-secondary" href="{{ url_for('assistant.index', project_id=project.id) }}">
+        {{ icon('sparkles', 'w-4 h-4') }} Ask assistant
+      </a>
+    </div>
+  </header>
+
+  <section class="card p-6 mb-6 space-y-3">
+    <h2 class="section-title">Add a file</h2>
+    <form method="post" enctype="multipart/form-data"
+          action="{{ url_for('assistant.upload_project_file', project_id=project.id) }}"
+          class="flex flex-wrap items-end gap-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="text-sm flex-1" style="min-width: 16rem;">Project file
+        <input class="input-field" type="file" name="file" accept="{{ accept }}" required>
+      </label>
+      <button class="btn-primary">{{ icon('upload', 'w-4 h-4') }} Upload and index</button>
+    </form>
+    <p class="hint">
+      TXT, Markdown, CSV, JSON and DOCX files up to {{ max_mb }} MB.
+      File text is extracted and chunked for keyword search; parsing failures are shown on the file.
+    </p>
+    <p class="hint">
+      Transcripts and minutes of meetings linked to this project are indexed automatically when the
+      Assistant needs them.
+    </p>
+    {% if embedding_enabled %}
+    <p class="hint">
+      Semantic search is enabled. New chunks are embedded at index time; use
+      <strong>Index embeddings</strong> to backfill chunks indexed before it was enabled.
+    </p>
+    {% endif %}
+  </section>
+
+  <section class="card overflow-hidden">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+      <h2 class="section-title">Indexed files</h2>
+      <span class="text-xs text-gray-400">{{ files|length }} file{{ '' if files|length == 1 else 's' }}</span>
+    </div>
+    {% if files %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-50 border-b border-gray-100">
+          <tr>
+            <th class="th-cell">File</th>
+            <th class="th-cell">Status</th>
+            <th class="th-cell hidden md:table-cell">Size</th>
+            <th class="th-cell hidden sm:table-cell">Uploaded</th>
+            <th class="th-cell text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-50">
+          {% for file in files %}
+          <tr class="hover:bg-gray-50">
+            <td class="td-cell">
+              <a href="{{ url_for('assistant.file_detail', file_id=file.id) }}"
+                 class="font-medium text-gray-900 hover:text-brand-600">{{ file.filename }}</a>
+              {% if file.status == 'failed' and file.error_message %}
+              <p class="text-xs text-red-600 mt-1 break-words">{{ file.error_message }}</p>
+              {% endif %}
+            </td>
+            <td class="td-cell"><span class="status-badge status-{{ file.status }}">{{ file.status|capitalize }}</span></td>
+            <td class="td-cell hidden md:table-cell text-gray-500">{{ file.file_size|filesize }}</td>
+            <td class="td-cell hidden sm:table-cell text-gray-500">
+              {{ file.created_at.strftime('%d %b %Y') if file.created_at }}
+            </td>
+            <td class="td-cell">
+              <div class="flex flex-wrap items-center justify-end gap-2">
+                <a class="link-action" href="{{ url_for('assistant.file_detail', file_id=file.id) }}">View</a>
+                <a class="link-action" href="{{ url_for('assistant.download_project_file', file_id=file.id) }}">Download</a>
+                <form method="post" action="{{ url_for('assistant.reindex_project_file', file_id=file.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="link-action">Reindex</button>
+                </form>
+                <form method="post" action="{{ url_for('assistant.delete_project_file_route', file_id=file.id) }}"
+                      onsubmit="return confirm('Delete this file and its index?')">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="link-action link-action-danger">Delete</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="p-6">
+      <p class="text-sm text-gray-500">No project files yet. Upload a document to make it searchable.</p>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
