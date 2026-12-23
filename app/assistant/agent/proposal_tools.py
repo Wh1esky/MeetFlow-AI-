@@ -164,6 +164,11 @@ def propose_meeting_link(
     meeting = db.session.get(Meeting, meeting_id)
     if meeting is None:
         return {"ok": False, "error": "Meeting not found."}
+    if not evidence_refs:
+        return {
+            "ok": False,
+            "error": "Linking a meeting requires evidence refs returned by a read tool first.",
+        }
     if meeting.user_id != project.user_id:
         return {"ok": False, "error": "The meeting and project must belong to the same owner."}
     link = ProjectMeeting.query.filter_by(project_id=project.id, meeting_id=meeting.id).first()

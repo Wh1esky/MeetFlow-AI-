@@ -290,6 +290,7 @@ def run_assistant_agent(
             meeting,
             skill_name=skill.name,
             requires_approval=tool_policy.requires_approval,
+            question=question,
         ),
         tools=selected_tools,
         capabilities=memory_capabilities,

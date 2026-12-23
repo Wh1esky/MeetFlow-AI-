@@ -49,6 +49,16 @@ def test_agent_instructions_include_selected_skill_boundary():
     assert "User approval is required" in instructions
 
 
+def test_transcript_instructions_require_transcript_source_citation():
+    instructions = build_instructions(
+        type("Project", (), {"name": "Atlas", "id": 1})(),
+        skill_name="meeting_answer",
+        question="What did the transcript say about the start date?",
+    )
+
+    assert "Use `search_transcript`" in instructions
+
+
 def test_intent_classification_produces_a_project_status_skill_and_policy():
     intent = classify_intent("Give me a status overview of the Atlas Migration project.")
 

@@ -11,6 +11,7 @@ def build_instructions(
     *,
     skill_name: str = "knowledge_answer",
     requires_approval: bool = False,
+    question: str = "",
 ) -> str:
     meeting_line = f"Current meeting focus: {meeting.title} (id={meeting.id})." if meeting else "No single meeting is focused."
     approval_line = (
@@ -18,10 +19,17 @@ def build_instructions(
         if requires_approval else
         "This skill is read-only; do not create proposals."
     )
+    transcript_line = (
+        "This is a transcript-specific question. Use `search_transcript` and cite the returned transcript source; "
+        "do not substitute meeting metadata or minutes when a transcript source is available."
+        if any(marker in (question or "").casefold() for marker in ("transcript", "转写"))
+        else ""
+    )
     return f"""You are the Project Assistant for the project "{project.name}" (project id={project.id}).
 {meeting_line}
 Active skill: {skill_name}.
 {approval_line}
+{transcript_line}
 
 Rules:
 - Work only inside the current project and current user context. Never try to access another project.
