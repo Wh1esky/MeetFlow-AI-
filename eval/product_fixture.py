@@ -604,6 +604,13 @@ def build_product_fixture(env, project_name: str | None = None) -> dict:
         db.session.commit()
         sync_project_meetings(project)
         db.session.commit()
+        for key, item in source_map.items():
+            if item["source_type"] in {"meeting_transcript", "meeting_minutes"}:
+                item["chunk_count"] = KnowledgeChunk.query.filter_by(
+                    project_id=project.id,
+                    source_type=item["source_type"],
+                    source_id=item["source_id"],
+                ).count()
         if KnowledgeChunk.query.filter_by(project_id=project.id).count() == 0:
             raise RuntimeError("Product fixture did not index any knowledge chunks.")
         return {

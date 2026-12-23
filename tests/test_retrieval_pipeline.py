@@ -12,6 +12,20 @@ from app.assistant.sparse import sparse_enabled
 from app.providers.llm import get_embedding_client
 from app.providers.llm.embeddings import LocalFastEmbedEmbeddings
 from app.extensions import db
+
+
+def test_query_tokens_drop_english_question_stopwords_but_keep_entities():
+    from app.assistant.retrieval import _query_tokens
+
+    tokens = _query_tokens("What is the actual spending mentioned in the Budget Review transcript?")
+
+    assert "what" not in tokens
+    assert "is" not in tokens
+    assert "the" not in tokens
+    assert "in" not in tokens
+    assert {"actual", "spending", "budget", "review", "transcript"}.issubset(tokens)
+
+
 from types import SimpleNamespace
 
 

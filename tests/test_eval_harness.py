@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 from pathlib import Path
 
 from eval.common import PUBLIC_DATA
@@ -20,6 +21,15 @@ from eval.suites import (
     AGENT_DAILY_IDS, resolve_suite, select_agent_cases, select_product_rag_rows,
 )
 from eval.tool_calling_eval import _answers_match, _native_tools, _selection_matches
+
+
+def test_product_fixture_resolves_meeting_chunks_after_indexing(app, admin):
+    from eval.product_fixture import build_product_fixture
+
+    fixture = build_product_fixture(SimpleNamespace(app=app, user_id=admin.id))
+
+    assert fixture["source_map"]["meeting:kickoff:transcript"]["chunk_count"] > 0
+    assert fixture["source_map"]["meeting:kickoff:minutes"]["chunk_count"] > 0
 
 
 def test_evaluation_manifest_checksums_match_public_data():

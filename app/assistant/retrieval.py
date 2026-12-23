@@ -12,6 +12,12 @@ _ENGLISH_RE = re.compile(r"[a-z0-9_]{2,}")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _FTS_TABLE = "knowledge_chunk_fts"
 _FTS_STATE: dict[str, bool] = {}
+_ENGLISH_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+    "how", "in", "is", "it", "of", "on", "or", "that", "the", "this",
+    "to", "was", "what", "when", "where", "which", "who", "why", "with",
+    "does", "do", "did", "mention", "mentioned", "say", "says", "about",
+})
 
 
 def _words(text: str) -> list[str]:
@@ -27,6 +33,8 @@ def _query_tokens(query: str) -> list[str]:
     seen: set[str] = set()
     result = []
     for token in _words(query):
+        if token in _ENGLISH_STOPWORDS:
+            continue
         if token not in seen:
             seen.add(token)
             result.append(token)
