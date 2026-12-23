@@ -24,12 +24,25 @@ SKILLS: tuple[SkillManifest, ...] = (
         actions=("summarize",), allowed_tools=("get_project_summary",), max_tool_calls=1,
     ),
     SkillManifest(
-        name="knowledge_answer", description="Answer with project evidence", domains=("knowledge", "meeting"),
-        actions=("answer",), allowed_tools=("search_project_knowledge",), max_tool_calls=2,
+        name="knowledge_answer", description="Answer with project evidence", domains=("knowledge",),
+        actions=("answer",), allowed_tools=(
+            "search_project_knowledge", "list_project_files", "get_project_file",
+            "list_change_sets", "list_candidates",
+        ), max_tool_calls=4,
+    ),
+    SkillManifest(
+        name="task_answer", description="Answer project task questions", domains=("task",),
+        actions=("answer",), allowed_tools=("list_tasks", "get_task"), max_tool_calls=2,
+    ),
+    SkillManifest(
+        name="meeting_answer", description="Answer meeting and transcript questions", domains=("meeting",),
+        actions=("answer",), allowed_tools=(
+            "list_meetings", "get_meeting", "search_transcript", "search_project_knowledge",
+        ), max_tool_calls=4,
     ),
     SkillManifest(
         name="schedule_simulation", description="Run a deterministic schedule what-if", domains=("schedule",),
-        actions=("simulate",), allowed_tools=("get_schedule", "dry_run_schedule"), max_tool_calls=2,
+        actions=("simulate",), allowed_tools=("get_schedule", "dry_run_schedule"), max_tool_calls=4,
     ),
     SkillManifest(
         name="task_proposal", description="Create a pending task proposal", domains=("task",),
@@ -42,6 +55,12 @@ SKILLS: tuple[SkillManifest, ...] = (
         actions=("propose",),
         allowed_tools=("search_project_knowledge", "get_meeting", "propose_meeting_link"),
         max_tool_calls=4, requires_approval=True,
+    ),
+    SkillManifest(
+        name="memory_management", description="Read or change explicit long-term memory", domains=("memory",),
+        actions=("remember", "forget"),
+        allowed_tools=("search_memory", "read_memory", "write_memory", "delete_memory"),
+        max_tool_calls=4,
     ),
 )
 

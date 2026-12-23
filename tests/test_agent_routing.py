@@ -60,6 +60,53 @@ def test_intent_classification_produces_a_project_status_skill_and_policy():
     assert build_tool_policy(intent).allowed_tools == ("get_project_summary",)
 
 
+def test_task_queries_expose_task_tools_even_when_question_uses_how_many():
+    intent = classify_intent("How many tasks are in progress?")
+
+    assert intent.domain == "task"
+    assert intent.action == "answer"
+    assert "list_tasks" in build_tool_policy(intent).allowed_tools
+
+
+def test_meeting_detail_queries_expose_meeting_tools():
+    intent = classify_intent("Show me the details of meeting 12.")
+
+    assert intent.domain == "meeting"
+    assert "get_meeting" in build_tool_policy(intent).allowed_tools
+
+
+def test_schedule_what_if_queries_expose_simulation_tools():
+    intent = classify_intent("What if the task 12 takes 5 days instead of 2?")
+
+    assert intent.domain == "schedule"
+    assert intent.action == "simulate"
+    assert "dry_run_schedule" in build_tool_policy(intent).allowed_tools
+
+
+def test_meeting_list_question_is_not_a_write_proposal():
+    intent = classify_intent("Which meetings are linked to this project?")
+
+    assert intent.domain == "meeting"
+    assert intent.action == "answer"
+    assert "list_meetings" in build_tool_policy(intent).allowed_tools
+    assert "propose_meeting_link" not in build_tool_policy(intent).allowed_tools
+
+
+def test_file_status_queries_expose_file_tools():
+    intent = classify_intent("What is the indexing status of file 3?")
+
+    assert "get_project_file" in build_tool_policy(intent).allowed_tools
+
+
+def test_explicit_memory_request_uses_memory_skill():
+    intent = classify_intent("Please remember that weekly updates are preferred.")
+
+    assert intent.domain == "memory"
+    assert intent.action == "remember"
+    assert skill_for_intent(intent).name == "memory_management"
+    assert "write_memory" in build_tool_policy(intent).allowed_tools
+
+
 def test_proposal_intent_requires_approval_and_exposes_only_task_tools():
     intent = classify_intent("Create a task to publish the support runbook.")
     policy = build_tool_policy(intent)
@@ -86,4 +133,4 @@ def test_agent_dependencies_can_carry_intent_skill_and_policy_context():
 
     assert deps.intent.action == "answer"
     assert deps.skill_name == "knowledge_answer"
-    assert deps.tool_policy.max_tool_calls == 2
+    assert deps.tool_policy.max_tool_calls == 4

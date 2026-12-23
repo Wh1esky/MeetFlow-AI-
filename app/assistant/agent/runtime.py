@@ -269,7 +269,8 @@ def run_assistant_agent(
     mcp_registry = McpServerRegistry([build_project_context_manifest()])
     mcp_manifest = mcp_registry.discover("meetflow.project_context")
     for tool_name in tool_policy.allowed_tools:
-        mcp_registry.authorize("meetflow.project_context", tool_name, tool_policy)
+        if tool_name in mcp_manifest.tool_names:
+            mcp_registry.authorize("meetflow.project_context", tool_name, tool_policy)
     selected_tools = [
         tool_map[name]
         for name in tool_policy.allowed_tools
