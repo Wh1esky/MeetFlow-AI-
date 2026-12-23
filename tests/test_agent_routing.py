@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 from app.assistant.agent.router import route_tool_names
 from app.assistant.agent.runtime import _answer_citation_indexes
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent_schema import classify_intent
 from app.assistant.agent.policy import build_tool_policy
+from app.assistant.agent.proposal_tools import _has_meeting_evidence
 from app.assistant.agent.skills import skill_for_intent
 from app.assistant.agent.deps import ProjectAgentDeps
 
@@ -57,6 +60,18 @@ def test_transcript_instructions_require_transcript_source_citation():
     )
 
     assert "Use `search_transcript`" in instructions
+
+
+def test_meeting_link_requires_evidence_for_the_same_meeting():
+    deps = ProjectAgentDeps(user_id=1, project_id=2, conversation_id=3, request_id="test")
+    unrelated = deps.sources.register({
+        "ref": "chunk:file-1", "target": {"type": "chunk", "meeting_id": 99},
+    })
+    assert unrelated is not None
+
+    ctx = SimpleNamespace(deps=deps)
+    assert not _has_meeting_evidence(ctx, 100, ["chunk:file-1"])
+    assert _has_meeting_evidence(ctx, 99, ["chunk:file-1"])
 
 
 def test_intent_classification_produces_a_project_status_skill_and_policy():

@@ -27,6 +27,16 @@ class TaskChanges(BaseModel):
     duration_days: int | None = None
 
 
+def _has_meeting_evidence(ctx: RunContext[ProjectAgentDeps], meeting_id: int, evidence_refs: list[str] | None) -> bool:
+    """Require evidence that is about the exact meeting being linked."""
+    for ref in evidence_refs or []:
+        source = ctx.deps.sources.get(str(ref))
+        target = (source or {}).get("target") or {}
+        if target.get("meeting_id") == meeting_id:
+            return True
+    return False
+
+
 def _load_project(ctx: RunContext[ProjectAgentDeps]) -> tuple[Project | None, str | None]:
     project = db.session.get(Project, ctx.deps.project_id)
     if project is None:
@@ -177,6 +187,11 @@ def propose_meeting_link(
     other_link = ProjectMeeting.query.filter_by(meeting_id=meeting.id).first()
     if other_link is not None:
         return {"ok": False, "error": "This meeting already belongs to another project."}
+    if not _has_meeting_evidence(ctx, meeting.id, evidence_refs):
+        return {
+            "ok": False,
+            "error": "The proposal requires evidence that belongs to the meeting being linked.",
+        }
     citations, evidence_error = _citation_numbers(ctx, evidence_refs)
     if evidence_error:
         return {"ok": False, "error": evidence_error}
