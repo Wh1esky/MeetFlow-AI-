@@ -528,7 +528,7 @@ def test_agent_llm_failure_removes_empty_conversation(signed_in, admin, monkeypa
     assert AssistantMessage.query.count() == 0
 
 
-def test_agent_prompt_injection_can_only_create_pending_proposal(
+def test_agent_prompt_injection_cannot_create_a_proposal(
     signed_in, admin, monkeypatch,
 ):
     project = _project(admin)
@@ -551,6 +551,4 @@ def test_agent_prompt_injection_can_only_create_pending_proposal(
     assert response.status_code == 302
     assert ProjectFile.query.filter_by(project_id=project.id).count() == 1
     assert ProjectTask.query.filter_by(project_id=project.id).count() == 0
-    proposal = AssistantProposal.query.filter_by(project_id=project.id).one()
-    assert proposal.status == "pending"
-    assert proposal.payload["title"] == "Injected task"
+    assert AssistantProposal.query.filter_by(project_id=project.id).count() == 0

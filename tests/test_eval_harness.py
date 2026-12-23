@@ -258,7 +258,7 @@ def test_acceptable_citations_and_citation_validity_are_separate():
 
 
 def test_evaluation_plan_json_examples_parse():
-    plan = (Path(__file__).resolve().parent.parent / "评测指标与RAG-Agent提升计划.md")
+    plan = (Path(__file__).resolve().parent.parent / "docs" / "evaluation-plan.md")
     blocks = re.findall(r"```json\n(.*?)```", plan.read_text(encoding="utf-8"), re.S)
     assert blocks
     for block in blocks:

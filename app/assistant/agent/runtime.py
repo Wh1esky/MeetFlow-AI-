@@ -34,6 +34,7 @@ from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent import precheck_message
 from app.assistant.agent.memory import build_memory_capabilities
 from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
+from app.assistant.agent.router import route_tool_names
 from app.assistant.agent.sources import build_source_url
 from app.assistant.agent.tools import READ_TOOLS
 from app.assistant.models import AssistantMessage
@@ -161,6 +162,21 @@ def _citation_values(value) -> list[int]:
     return result
 
 
+def _answer_citation_indexes(answer: str, declared: list[int]) -> list[int]:
+    """Prefer citations actually used in the answer over extra declarations.
+
+    Models sometimes return a broad citation list while only referencing a
+    subset in the answer. Counting those unused entries lowers citation
+    precision and makes the evidence trail less precise.
+    """
+    markers = []
+    for match in re.findall(r"\[(\d+)\]", answer or ""):
+        number = int(match)
+        if number not in markers:
+            markers.append(number)
+    return markers or list(dict.fromkeys(declared))
+
+
 def _usage_dict(usage) -> dict[str, int]:
     return {
         "requests": int(getattr(usage, "requests", 0) or 0),
@@ -232,12 +248,18 @@ def run_assistant_agent(
         allow_memory_write=precheck.allow_memory_write,
         allow_memory_delete=precheck.allow_memory_delete,
     )
+    tool_map = {tool.__name__: tool for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]}
+    selected_tools = [
+        tool_map[name]
+        for name in route_tool_names(question)
+        if name in tool_map
+    ]
     agent = Agent(
         model,
         deps_type=ProjectAgentDeps,
         output_type=AssistantAnswer,
         instructions=build_instructions(project, meeting),
-        tools=[*READ_TOOLS, *PROPOSAL_TOOLS],
+        tools=selected_tools,
         capabilities=build_memory_capabilities(current_app.config["DATA_DIR"]),
         model_settings=model_settings,
         max_tool_concurrency=1,
@@ -251,7 +273,7 @@ def run_assistant_agent(
             question,
             deps=deps,
             message_history=history or None,
-            usage_limits=UsageLimits(request_limit=6, tool_calls_limit=12),
+            usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
             timeout=timeout,
         )
     except Exception as exc:
@@ -264,11 +286,7 @@ def run_assistant_agent(
     if not answer:
         raise AssistantAgentError("The assistant returned an empty answer.")
 
-    citations = _citation_values(output.citations)
-    for match in re.findall(r"\[(\d+)\]", answer):
-        number = int(match)
-        if number not in citations:
-            citations.append(number)
+    citations = _answer_citation_indexes(answer, _citation_values(output.citations))
     citations = [
         number for number in dict.fromkeys(citations)
         if deps.sources.by_index(number) is not None
