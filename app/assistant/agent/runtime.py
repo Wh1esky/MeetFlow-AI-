@@ -32,9 +32,11 @@ from app.action_center import Project, ProjectMeeting
 from app.assistant.agent.deps import ProjectAgentDeps
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent import precheck_message
+from app.assistant.agent.intent_schema import classify_intent
 from app.assistant.agent.memory import build_memory_capabilities
+from app.assistant.agent.policy import build_tool_policy
 from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
-from app.assistant.agent.router import route_tool_names
+from app.assistant.agent.skills import skill_for_intent
 from app.assistant.agent.sources import build_source_url
 from app.assistant.agent.tools import READ_TOOLS
 from app.assistant.models import AssistantMessage
@@ -239,6 +241,9 @@ def run_assistant_agent(
     snapshot = settings.snapshot()
     model = _load_model(snapshot)
     model_settings = _model_settings(snapshot)
+    intent = classify_intent(question)
+    tool_policy = build_tool_policy(intent)
+    skill = skill_for_intent(intent)
     deps = ProjectAgentDeps(
         user_id=user_id,
         project_id=project.id,
@@ -247,18 +252,26 @@ def run_assistant_agent(
         request_id=request_id,
         allow_memory_write=precheck.allow_memory_write,
         allow_memory_delete=precheck.allow_memory_delete,
+        intent=intent,
+        skill_name=skill.name,
+        tool_policy=tool_policy,
     )
     tool_map = {tool.__name__: tool for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]}
     selected_tools = [
         tool_map[name]
-        for name in route_tool_names(question)
+        for name in tool_policy.allowed_tools
         if name in tool_map
     ]
     agent = Agent(
         model,
         deps_type=ProjectAgentDeps,
         output_type=AssistantAnswer,
-        instructions=build_instructions(project, meeting),
+        instructions=build_instructions(
+            project,
+            meeting,
+            skill_name=skill.name,
+            requires_approval=tool_policy.requires_approval,
+        ),
         tools=selected_tools,
         capabilities=build_memory_capabilities(current_app.config["DATA_DIR"]),
         model_settings=model_settings,
@@ -273,7 +286,10 @@ def run_assistant_agent(
             question,
             deps=deps,
             message_history=history or None,
-            usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
+            usage_limits=UsageLimits(
+                request_limit=4,
+                tool_calls_limit=tool_policy.max_tool_calls,
+            ),
             timeout=timeout,
         )
     except Exception as exc:

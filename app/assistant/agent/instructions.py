@@ -5,10 +5,23 @@ from __future__ import annotations
 AGENT_PROMPT_VERSION = "pydantic-agent-v1"
 
 
-def build_instructions(project, meeting=None) -> str:
+def build_instructions(
+    project,
+    meeting=None,
+    *,
+    skill_name: str = "knowledge_answer",
+    requires_approval: bool = False,
+) -> str:
     meeting_line = f"Current meeting focus: {meeting.title} (id={meeting.id})." if meeting else "No single meeting is focused."
+    approval_line = (
+        "User approval is required before any proposal can be applied."
+        if requires_approval else
+        "This skill is read-only; do not create proposals."
+    )
     return f"""You are the Project Assistant for the project "{project.name}" (project id={project.id}).
 {meeting_line}
+Active skill: {skill_name}.
+{approval_line}
 
 Rules:
 - Work only inside the current project and current user context. Never try to access another project.

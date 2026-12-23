@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.assistant.agent.sources import SourceRegistry
+from app.assistant.agent.intent_schema import Intent
+from app.assistant.agent.policy import ToolPolicy
 
 
 @dataclass
@@ -18,3 +20,6 @@ class ProjectAgentDeps:
     proposal_ids: list[int] = field(default_factory=list)
     allow_memory_write: bool = False
     allow_memory_delete: bool = False
+    intent: Intent | None = None
+    skill_name: str = ""
+    tool_policy: ToolPolicy | None = None
