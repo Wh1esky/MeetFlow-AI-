@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from app.assistant.agent.sources import SourceRegistry
 from app.assistant.agent.intent_schema import Intent
 from app.assistant.agent.policy import ToolPolicy
+from app.assistant.agent.memory_layers import WorkingMemory
 
 
 @dataclass
@@ -23,3 +24,4 @@ class ProjectAgentDeps:
     intent: Intent | None = None
     skill_name: str = ""
     tool_policy: ToolPolicy | None = None
+    working_memory: WorkingMemory | None = None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import asdict
 from typing import Any
 
 # Keep local logs and test output free of the framework banner.
@@ -30,10 +31,12 @@ from app.extensions import db
 from app.models import Meeting, User
 from app.action_center import Project, ProjectMeeting
 from app.assistant.agent.deps import ProjectAgentDeps
+from app.assistant.agent.evidence import verify_claim_citations
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent import precheck_message
 from app.assistant.agent.intent_schema import classify_intent
 from app.assistant.agent.memory import build_memory_capabilities
+from app.assistant.agent.memory_layers import WorkingMemory
 from app.assistant.agent.policy import build_tool_policy
 from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
 from app.assistant.agent.skills import skill_for_intent
@@ -244,6 +247,7 @@ def run_assistant_agent(
     intent = classify_intent(question)
     tool_policy = build_tool_policy(intent)
     skill = skill_for_intent(intent)
+    working_memory = WorkingMemory.from_intent(intent, skill_name=skill.name)
     deps = ProjectAgentDeps(
         user_id=user_id,
         project_id=project.id,
@@ -255,6 +259,7 @@ def run_assistant_agent(
         intent=intent,
         skill_name=skill.name,
         tool_policy=tool_policy,
+        working_memory=working_memory,
     )
     tool_map = {tool.__name__: tool for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]}
     selected_tools = [
@@ -311,12 +316,26 @@ def run_assistant_agent(
     sources = deps.sources.cited(citations) if citations else deps.sources.all()
     for source in sources:
         source["url"] = build_source_url(source)
+    working_memory.add_evidence_refs([
+        str(source.get("ref")) for source in sources if source.get("ref")
+    ])
+    claim_checks = verify_claim_citations(answer, citations, sources)
     return {
         "answer": answer,
         "citations": citations,
         "sources": sources,
         "tool_calls": _tool_trace(result),
         "proposal_ids": list(deps.proposal_ids),
+        "claim_checks": [asdict(check) for check in claim_checks],
+        "evidence_warnings": [
+            check.reason for check in claim_checks
+            if check.status != "supported"
+        ],
+        "working_memory": {
+            "skill_name": working_memory.skill_name,
+            "evidence_refs": list(working_memory.evidence_refs),
+            "persistent": working_memory.persistent,
+        },
         "blocked": False,
         "usage": _usage_dict(result.usage),
     }
