@@ -306,7 +306,10 @@ def run_assistant_agent(
             deps=deps,
             message_history=history or None,
             usage_limits=UsageLimits(
-                request_limit=4,
+                # A proposal may need an evidence call, a proposal call and one
+                # or two structured-output retries. Tool calls remain bounded by
+                # the plan; this budget only prevents premature truncation.
+                request_limit=6,
                 tool_calls_limit=plan.max_tool_calls,
             ),
             timeout=timeout,
