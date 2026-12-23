@@ -76,10 +76,10 @@ docs/                       部署与运维文档
 3. `planning.py` 生成可审计的最小执行计划，先证据、后提案，且规划阶段不执行工具。
 4. `mcp_boundary.py` 提供 MCP 风格的 server/tool/resource 能力边界。当前是 `local-adapter` 注册表，未伪装成已经接入远程 MCP；未来接入 stdio/Streamable HTTP 时仍经过同一层策略校验。
 5. PydanticAI Agent 按 `instructions.py` 工作，只能调用注册的项目工具，并要求回答绑定来源。
-4. 只读工具查询任务、会议、文件、转写、变更集和 RAG 结果；工具并发和调用次数受限。
-5. 写操作只能通过 `proposal_tools.py` 创建待确认提案；用户点击接受后，服务端再次校验来源和权限，再调用变更应用逻辑。
-6. `memory_layers.py` 管理请求级 working memory；`memory.py` 使用按用户/项目隔离的 SQLite 长期记忆，并禁止把原始转写、密钥或隐含推断写入记忆。
-7. `evidence.py` 对回答中的可核验声明做 citation coverage 检查，作为评测与观测信号。
+5. 只读工具查询任务、会议、文件、转写、变更集和 RAG 结果；工具并发和调用次数受限，长期记忆工具只在用户明确提出记忆请求时暴露。
+6. 写操作只能通过 `proposal_tools.py` 创建待确认提案；用户点击接受后，服务端再次校验来源和权限，再调用变更应用逻辑。
+7. `memory_layers.py` 管理请求级 working memory；`memory.py` 使用按用户/项目隔离的 SQLite 长期记忆，并禁止把原始转写、密钥或隐含推断写入记忆。
+8. `evidence.py` 对回答中的可核验声明做 citation coverage 检查，并在运行时裁剪明确无关的引用标记；无法判断时保留原引用，优先保证召回。
 
 这套设计把“回答”和“改变项目状态”分开，便于审计，也降低 prompt injection、误操作和跨项目数据泄露风险。
 

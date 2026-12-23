@@ -1,6 +1,13 @@
-from app.assistant.agent.evidence import verify_claim_citations
+from app.assistant.agent.evidence import prune_answer_citations, verify_claim_citations
 from app.assistant.agent.intent_schema import classify_intent
+from app.assistant.agent.memory import memory_requested
 from app.assistant.agent.memory_layers import WorkingMemory
+
+
+def test_memory_tools_are_only_enabled_for_explicit_memory_requests():
+    assert memory_requested("Please remember that I prefer weekly updates.")
+    assert memory_requested("请忘记这个偏好。")
+    assert not memory_requested("What is the current project status?")
 
 
 def test_working_memory_is_run_scoped_and_contains_no_persistent_content():
@@ -43,3 +50,17 @@ def test_claim_with_unrelated_citation_is_unsupported():
     )
 
     assert checks[0].status == "unsupported"
+
+
+def test_prune_answer_citations_removes_unrelated_marker_but_keeps_supported_one():
+    answer, citations = prune_answer_citations(
+        "The project start date is 2026-02-02 [1] [2].",
+        [1, 2],
+        [
+            {"index": 1, "title": "Project charter", "excerpt": "Start date: 2026-02-02"},
+            {"index": 2, "title": "Budget", "excerpt": "Training budget: 36000"},
+        ],
+    )
+
+    assert answer == "The project start date is 2026-02-02 [1]."
+    assert citations == [1]

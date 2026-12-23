@@ -31,11 +31,11 @@ from app.extensions import db
 from app.models import Meeting, User
 from app.action_center import Project, ProjectMeeting
 from app.assistant.agent.deps import ProjectAgentDeps
-from app.assistant.agent.evidence import verify_claim_citations
+from app.assistant.agent.evidence import prune_answer_citations, verify_claim_citations
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent import precheck_message
 from app.assistant.agent.intent_schema import classify_intent
-from app.assistant.agent.memory import build_memory_capabilities
+from app.assistant.agent.memory import build_memory_capabilities, memory_requested
 from app.assistant.agent.memory_layers import WorkingMemory
 from app.assistant.agent.mcp_boundary import McpServerRegistry, build_project_context_manifest
 from app.assistant.agent.policy import build_tool_policy
@@ -275,6 +275,11 @@ def run_assistant_agent(
         for name in tool_policy.allowed_tools
         if name in tool_map
     ]
+    memory_capabilities = (
+        build_memory_capabilities(current_app.config["DATA_DIR"])
+        if memory_requested(question)
+        else []
+    )
     agent = Agent(
         model,
         deps_type=ProjectAgentDeps,
@@ -286,7 +291,7 @@ def run_assistant_agent(
             requires_approval=tool_policy.requires_approval,
         ),
         tools=selected_tools,
-        capabilities=build_memory_capabilities(current_app.config["DATA_DIR"]),
+        capabilities=memory_capabilities,
         model_settings=model_settings,
         max_tool_concurrency=1,
         retries=1,
@@ -320,6 +325,7 @@ def run_assistant_agent(
         number for number in dict.fromkeys(citations)
         if deps.sources.by_index(number) is not None
     ]
+    answer, citations = prune_answer_citations(answer, citations, deps.sources.all())
 
     sources = deps.sources.cited(citations) if citations else deps.sources.all()
     for source in sources:

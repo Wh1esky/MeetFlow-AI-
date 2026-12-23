@@ -11,6 +11,17 @@ from pydantic_ai_harness.permissions import PermissionRule, Permissions
 from app.assistant.agent.deps import ProjectAgentDeps
 
 
+_MEMORY_REQUEST_MARKERS = (
+    "remember", "forget", "preference", "memory", "记住", "记忆", "偏好", "忘记",
+)
+
+
+def memory_requested(question: str) -> bool:
+    """Enable durable-memory tools only when the user explicitly asks about memory."""
+    text = " ".join((question or "").casefold().split())
+    return any(marker in text for marker in _MEMORY_REQUEST_MARKERS)
+
+
 def memory_namespace(ctx) -> str:
     """Memory is always scoped to the current user and project; the model cannot choose it."""
     return f"u{ctx.deps.user_id}/p{ctx.deps.project_id}"
