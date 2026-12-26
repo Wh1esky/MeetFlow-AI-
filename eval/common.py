@@ -154,6 +154,9 @@ def bootstrap_eval_app() -> EvalEnvironment:
         user_id = user.id
         # deterministic local writes during evaluation
         settings.save({"assistant_async_indexing": "false"}, user_id=user.id)
+        eval_temperature = os.environ.get("EVAL_LLM_TEMPERATURE", "").strip()
+        if eval_temperature:
+            settings.save({"llm_temperature": eval_temperature}, user_id=user.id)
         snapshot = settings.snapshot()
         from importlib.metadata import PackageNotFoundError, version
         from app.assistant.agent.instructions import AGENT_PROMPT_VERSION
@@ -183,9 +186,21 @@ def bootstrap_eval_app() -> EvalEnvironment:
                 and (snapshot.get("rerank_model") or "").strip()
             ),
             "rerank_model": snapshot.get("rerank_model", ""),
-            "judge_model": os.environ.get("EVAL_JUDGE_MODEL", "").strip(),
-            "judge_mode": "independent" if os.environ.get("EVAL_JUDGE_MODEL", "").strip() else "rules_only",
+            "judge_model": (
+                os.environ.get("EVAL_JUDGE_MODEL", "").strip()
+                if os.environ.get("EVAL_JUDGE_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"}
+                else ""
+            ),
+            "judge_mode": (
+                "independent"
+                if os.environ.get("EVAL_JUDGE_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"}
+                and os.environ.get("EVAL_JUDGE_MODEL", "").strip()
+                else "rules_only"
+            ),
             "assistant_prompt_version": AGENT_PROMPT_VERSION,
+            "assistant_orchestrator": "hybrid",
             "agent_framework": "pydantic-ai",
             "agent_framework_version": package_version("pydantic-ai-slim"),
             "agent_memory_version": package_version("pydantic-ai-harness"),

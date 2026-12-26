@@ -31,19 +31,23 @@ from app.extensions import db
 from app.models import Meeting, User
 from app.action_center import Project, ProjectMeeting
 from app.assistant.agent.deps import ProjectAgentDeps
+from app.assistant.agent.context import RECENT_MESSAGE_LIMIT, conversation_summary
 from app.assistant.agent.evidence import prune_answer_citations, verify_claim_citations
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent import precheck_message
 from app.assistant.agent.intent_schema import classify_intent
-from app.assistant.agent.memory import build_memory_capabilities, memory_requested
+from app.assistant.agent.memory import (
+    build_memory_capabilities, memory_read_needed, memory_requested,
+)
 from app.assistant.agent.memory_layers import WorkingMemory
 from app.assistant.agent.mcp_boundary import McpServerRegistry, build_project_context_manifest
 from app.assistant.agent.policy import build_tool_policy
-from app.assistant.agent.planning import build_plan
-from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
+from app.assistant.agent.planning import build_plan, evidence_search_limit
 from app.assistant.agent.skills import skill_for_intent
 from app.assistant.agent.sources import build_source_url
+from app.assistant.agent.trace import runtime_workflow_trace
 from app.assistant.agent.tools import READ_TOOLS
+from app.assistant.cancellation import RequestCancelled, ensure_not_cancelled
 from app.assistant.models import AssistantMessage
 
 
@@ -59,8 +63,8 @@ class AssistantAnswer(BaseModel):
 
 
 _KNOWN_MEMORY_TOOLS = {"read_memory", "search_memory", "write_memory", "delete_memory"}
-_TOOL_NAMES = {tool.__name__ for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]} | _KNOWN_MEMORY_TOOLS
-_MAX_HISTORY_MESSAGES = 10
+_TOOL_NAMES = {tool.__name__ for tool in READ_TOOLS} | _KNOWN_MEMORY_TOOLS
+_MAX_HISTORY_MESSAGES = RECENT_MESSAGE_LIMIT
 
 
 def _load_model(snapshot: dict) -> OpenAIChatModel:
@@ -142,6 +146,10 @@ def _tool_trace(result) -> list[dict[str, Any]]:
                 if isinstance(content, dict):
                     if "ok" in content:
                         item["ok"] = bool(content.get("ok"))
+                    if content.get("policy_stop"):
+                        item["policy_stop"] = True
+                    if content.get("error"):
+                        item["error"] = str(content.get("error"))[:500]
                     if content.get("proposal_id") is not None:
                         item["proposal_id"] = content.get("proposal_id")
                     sources = content.get("sources")
@@ -211,7 +219,25 @@ def _run_context(project_id: int, meeting_id: int | None, user_id: int) -> tuple
     return project, meeting
 
 
-def run_assistant_agent(
+def _preferred_meeting_source(question: str, project: Project | None = None) -> str | None:
+    text = (question or "").casefold()
+    if "transcript" in text or "转写" in text:
+        return "meeting_transcript"
+    if "minutes" in text or "notes" in text or "纪要" in text:
+        return "meeting_minutes"
+    speech_markers = (
+        "mentioned", "said", "stated", "discussed", "what did", "what was said",
+        "提及", "说过", "讨论",
+    )
+    if project is not None and any(marker in text for marker in speech_markers):
+        for link in ProjectMeeting.query.filter_by(project_id=project.id).all():
+            title = ((link.meeting.title if link.meeting else "") or "").casefold()
+            if title and title in text:
+                return "meeting_transcript"
+    return None
+
+
+def run_pydantic_agent(
     *,
     project_id: int,
     meeting_id: int | None,
@@ -225,10 +251,12 @@ def run_assistant_agent(
     if not question:
         raise AssistantAgentError("Please enter a question.")
 
+    ensure_not_cancelled(request_id)
     project, meeting = _run_context(project_id, meeting_id, user_id)
+    ensure_not_cancelled(request_id)
     precheck = precheck_message(question)
     if precheck.blocked_reason:
-        return {
+        blocked_result = {
             "answer": precheck.blocked_reason,
             "citations": [],
             "sources": [],
@@ -240,6 +268,8 @@ def run_assistant_agent(
                 "total_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
             },
         }
+        blocked_result["workflow"] = runtime_workflow_trace(blocked_result)
+        return blocked_result
 
     from app import settings
 
@@ -247,7 +277,7 @@ def run_assistant_agent(
     model = _load_model(snapshot)
     model_settings = _model_settings(snapshot)
     intent = classify_intent(question)
-    tool_policy = build_tool_policy(intent)
+    tool_policy = build_tool_policy(intent, question)
     skill = skill_for_intent(intent)
     plan = build_plan(intent, skill, question)
     working_memory = WorkingMemory.from_intent(intent, skill_name=skill.name)
@@ -264,8 +294,10 @@ def run_assistant_agent(
         tool_policy=tool_policy,
         working_memory=working_memory,
         plan=plan,
+        evidence_search_limit=evidence_search_limit(skill.name, question),
+        preferred_meeting_source=_preferred_meeting_source(question, project),
     )
-    tool_map = {tool.__name__: tool for tool in [*READ_TOOLS, *PROPOSAL_TOOLS]}
+    tool_map = {tool.__name__: tool for tool in READ_TOOLS}
     mcp_registry = McpServerRegistry([build_project_context_manifest()])
     mcp_manifest = mcp_registry.discover("meetflow.project_context")
     for tool_name in tool_policy.allowed_tools:
@@ -276,8 +308,12 @@ def run_assistant_agent(
         for name in tool_policy.allowed_tools
         if name in tool_map
     ]
+    previous_summary = conversation_summary(conversation_id)
     memory_capabilities = (
-        build_memory_capabilities(current_app.config["DATA_DIR"])
+        build_memory_capabilities(
+            current_app.config["DATA_DIR"],
+            allow_read=memory_read_needed(question),
+        )
         if memory_requested(question)
         else []
     )
@@ -289,8 +325,9 @@ def run_assistant_agent(
             project,
             meeting,
             skill_name=skill.name,
-            requires_approval=tool_policy.requires_approval,
             question=question,
+            plan=plan,
+            conversation_summary=previous_summary,
         ),
         tools=selected_tools,
         capabilities=memory_capabilities,
@@ -315,8 +352,11 @@ def run_assistant_agent(
             ),
             timeout=timeout,
         )
+    except RequestCancelled:
+        raise
     except Exception as exc:
         raise AssistantAgentError(f"The assistant model failed: {exc}") from exc
+    ensure_not_cancelled(request_id)
 
     output = result.output
     if not isinstance(output, AssistantAnswer):
@@ -339,7 +379,8 @@ def run_assistant_agent(
         str(source.get("ref")) for source in sources if source.get("ref")
     ])
     claim_checks = verify_claim_citations(answer, citations, sources)
-    return {
+    ensure_not_cancelled(request_id)
+    result_payload = {
         "answer": answer,
         "citations": citations,
         "sources": sources,
@@ -363,6 +404,12 @@ def run_assistant_agent(
             "requires_approval": plan.requires_approval,
             "status": plan.status.value,
         },
+        "intent": intent.model_dump(),
+        "skill": {
+            "name": skill.name,
+            "version": skill.version,
+            "max_tool_calls": skill.max_tool_calls,
+        },
         "mcp": {
             "server": mcp_manifest.server_name,
             "transport": mcp_manifest.transport,
@@ -371,3 +418,5 @@ def run_assistant_agent(
         "blocked": False,
         "usage": _usage_dict(result.usage),
     }
+    result_payload["workflow"] = runtime_workflow_trace(result_payload)
+    return result_payload

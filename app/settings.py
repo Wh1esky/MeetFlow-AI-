@@ -115,6 +115,12 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("assistant_async_indexing", "assistant", "Index files in background", "bool", "false",
             "Use a running Celery worker for project-file indexing. "
             "Requires the broker and worker configured for this deployment."),
+    Setting("assistant_max_concurrency", "assistant", "Max concurrent Assistant turns", "number", "4",
+            "Process-local bound for simultaneous Assistant turns. Requests wait briefly, "
+            "then receive a clear busy error instead of overloading the model/database.",
+            env="ASSISTANT_MAX_CONCURRENCY"),
+    Setting("assistant_queue_timeout_seconds", "assistant", "Assistant queue timeout", "number", "5",
+            "Seconds a turn waits for a concurrency slot before returning busy."),
 
     # ── Speech ────────────────────────────────────────────────────────────
     Setting("speech_provider", "speech", "Active provider", "select", "deepgram",

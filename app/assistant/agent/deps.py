@@ -20,6 +20,7 @@ class ProjectAgentDeps:
     meeting_id: int | None = None
     sources: SourceRegistry = field(default_factory=SourceRegistry)
     proposal_ids: list[int] = field(default_factory=list)
+    tool_call_counts: dict[str, int] = field(default_factory=dict)
     allow_memory_write: bool = False
     allow_memory_delete: bool = False
     intent: Intent | None = None
@@ -27,3 +28,5 @@ class ProjectAgentDeps:
     tool_policy: ToolPolicy | None = None
     working_memory: WorkingMemory | None = None
     plan: Plan | None = None
+    evidence_search_limit: int | None = None
+    preferred_meeting_source: str | None = None

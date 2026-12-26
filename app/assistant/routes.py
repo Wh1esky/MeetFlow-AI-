@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 
 from flask import (
-    abort, current_app, flash, g, redirect, render_template, request, send_file, url_for,
+    abort, current_app, flash, g, jsonify, redirect, render_template, request,
+    send_file, url_for,
 )
 from flask_login import current_user, login_required
 
@@ -13,7 +14,10 @@ from app.extensions import db
 from app.models import Meeting, utcnow
 from app.action_center import Project, ProjectMeeting
 from app.assistant import assistant_bp
-from app.assistant.agent import run_assistant_agent
+from app.assistant.orchestrator import run_assistant_agent
+from app.assistant.agent.context import maybe_update_conversation_summary
+from app.assistant.background import schedule_memory_extraction
+from app.assistant.cancellation import RequestCancelled, request_cancel
 from app.assistant.agent.memory import (
     clear_memory_namespace, delete_memory_file, list_memory_files, memory_namespace_prefix,
 )
@@ -279,8 +283,11 @@ def ask():
         )
     except Exception as exc:
         db.session.rollback()
-        current_app.logger.exception("Assistant request failed")
-        flash(str(exc), "error")
+        if isinstance(exc, RequestCancelled):
+            flash("Assistant request cancelled.", "info")
+        else:
+            current_app.logger.exception("Assistant request failed")
+            flash(str(exc), "error")
         if was_new and conversation is not None:
             existing = db.session.get(AssistantConversation, conversation.id)
             has_proposal = (
@@ -308,6 +315,7 @@ def ask():
             content=question,
             tool_calls_json="[]",
             citations_json="{}",
+            workflow_json="{}",
         ))
         db.session.add(AssistantMessage(
             conversation_id=conversation.id,
@@ -320,6 +328,9 @@ def ask():
                 {"citations": result.get("citations", []), "sources": result.get("sources", [])},
                 ensure_ascii=False, default=str,
             ),
+            workflow_json=json.dumps(
+                result.get("workflow") or {}, ensure_ascii=False, default=str,
+            ),
         ))
         conversation.updated_at = utcnow()
         db.session.commit()
@@ -330,7 +341,30 @@ def ask():
             return redirect(url_for("assistant.index", conversation=conversation.id))
         return redirect(url_for("assistant.index"))
 
+    try:
+        maybe_update_conversation_summary(conversation.id)
+    except Exception:  # context compression must never break a completed turn
+        current_app.logger.exception("Assistant conversation summary update failed")
+    try:
+        schedule_memory_extraction(
+            current_app._get_current_object(), conversation.id, question,
+        )
+    except Exception:  # optional background side effect
+        current_app.logger.exception("Could not schedule memory extraction")
+
     return redirect(url_for("assistant.index", conversation=conversation.id))
+
+
+@assistant_bp.route("/requests/<request_id>/cancel", methods=["POST"])
+@login_required
+def cancel_request(request_id: str):
+    """Request cooperative cancellation of an in-flight Assistant turn."""
+    cancelled = request_cancel(
+        request_id, current_user.id, is_admin=bool(current_user.is_admin),
+    )
+    return jsonify({"request_id": request_id, "cancelled": cancelled}), (
+        200 if cancelled else 404
+    )
 
 
 @assistant_bp.route("/proposals/<int:proposal_id>/accept", methods=["POST"])

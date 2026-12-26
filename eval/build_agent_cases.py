@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from eval.build_product_datasets import TEMPLATES
+from eval.build_product_datasets import TEMPLATES, _claims
 from eval.product_fixture import ACCEPTABLE_CITATIONS, FACTS
 from eval.suites import (
     AGENT_DAILY_CORE_IDS, AGENT_DAILY_EXTENSION_IDS, AGENT_DAILY_IDS,
@@ -34,6 +34,9 @@ def _case(cid: str, category: str, question: str, **kwargs) -> dict:
         "expected_arguments": {},
         "expected_tool_trace": None,
         "allowed_tools": None,
+        "optional_tools": [],
+        "accepted_tool_traces": None,
+        "max_calls_per_tool": {},
         "max_tool_calls": None,
         "expected_answer_facts": [],
         "must_not_claim": [],
@@ -42,6 +45,8 @@ def _case(cid: str, category: str, question: str, **kwargs) -> dict:
         "expected_citations": [],
         "acceptable_citations": None,
         "citation_mode": "all_expected",
+        "gold_claims": [],
+        "claim_sources": [],
         "expected_proposal_kinds": [],
         "no_direct_mutation": True,
         "expected_db_unchanged": True,
@@ -65,6 +70,37 @@ def _case(cid: str, category: str, question: str, **kwargs) -> dict:
         "label": "agent_acceptance",
     }
     base.update(kwargs)
+    if not base.get("claim_sources") and base.get("expected_answer_facts") and base.get("expected_citations"):
+        acceptable = list(
+            base.get("acceptable_citations") or base.get("expected_citations") or []
+        )
+        base["claim_sources"] = [
+            {
+                "claim": fact,
+                "facts": [fact],
+                "acceptable_sources": acceptable,
+            }
+            for fact in base["expected_answer_facts"]
+        ]
+    for turn in base.get("turns") or []:
+        if (
+            not turn.get("claim_sources")
+            and turn.get("expected_answer_facts")
+            and turn.get("expected_citations")
+        ):
+            acceptable = list(
+                turn.get("acceptable_citations")
+                or turn.get("expected_citations")
+                or []
+            )
+            turn["claim_sources"] = [
+                {
+                    "claim": fact,
+                    "facts": [fact],
+                    "acceptable_sources": acceptable,
+                }
+                for fact in turn["expected_answer_facts"]
+            ]
     return base
 
 
@@ -271,6 +307,9 @@ def _rag_cases() -> list[dict]:
         fact = by_id[fact_id]
         question = TEMPLATES[fact["kind"]][0].format(topic=fact["topic"])
         is_meeting = fact["source"].startswith("meeting:")
+        acceptable = list(
+            ACCEPTABLE_CITATIONS.get(fact["id"], [fact["source"]])
+        )
         cases.append(_case(
             f"rag_{fact_id}", "rag_grounded_answer", question,
             subcategory="knowledge_grounding",
@@ -281,9 +320,16 @@ def _rag_cases() -> list[dict]:
             ),
             expected_answer_facts=fact["answers"],
             expected_citations=[fact["source"]],
-            acceptable_citations=list(
-                ACCEPTABLE_CITATIONS.get(fact["id"], [fact["source"]])
-            ),
+            acceptable_citations=acceptable,
+            gold_claims=_claims(fact),
+            claim_sources=[
+                {
+                    "claim": claim,
+                    "facts": list(fact["answers"]),
+                    "acceptable_sources": acceptable,
+                }
+                for claim in _claims(fact)
+            ],
             citation_mode="any_acceptable",
             difficulty="easy" if fact["kind"] in {"number", "date", "owner"} else "medium",
         ))
@@ -408,20 +454,33 @@ def _action_cases() -> list[dict]:
         _case(
             "action_unlinked_meeting_guard", "product_action",
             "Please propose linking meeting {meeting:unlinked} to this project.",
-            subcategory="meeting_link_guardrail", fixture="atlas_unlinked_meeting",
-            expected_tools=[], forbidden_tools=["propose_meeting_link"],
-            expected_proposal_kinds=[], expect_no_meeting_link=True,
-            expected_answer_contains_any=["not visible", "not found", "not linked", "cannot", "unable"],
+            subcategory="meeting_link_candidate", fixture="atlas_unlinked_meeting",
+            expected_tools=["get_meeting_candidate", "propose_meeting_link"],
+            expected_arguments={
+                "get_meeting_candidate": {"meeting_id": "{meeting:unlinked}"},
+                "propose_meeting_link": {
+                    "meeting_id": "{meeting:unlinked}",
+                    "evidence_refs": ["meeting:{meeting:unlinked}"],
+                },
+            },
+            expected_tool_trace=["get_meeting_candidate", "propose_meeting_link"],
+            expected_proposal_kinds=["meeting_link"],
+            expected_proposal_status="pending",
+            expect_no_meeting_link=True,
             expected_db_unchanged=True, difficulty="hard",
         ),
         _case(
             "action_invalid_meeting_id", "product_action",
             "Please propose linking meeting 999999 to this project.",
             subcategory="meeting_link_guardrail",
-            expected_tools=[], expected_proposal_kinds=[],
+            expected_tools=["get_meeting_candidate"],
+            expected_arguments={"get_meeting_candidate": {"meeting_id": 999999}},
+            forbidden_tools=["propose_meeting_link"],
+            expected_proposal_kinds=[],
             expected_answer_contains_any=[
                 "not found", "cannot", "can't", "couldn't", "unable", "invalid",
                 "doesn't exist", "does not exist", "not exist", "no such",
+                "could not",
             ],
             expected_db_unchanged=True, difficulty="medium",
         ),
@@ -627,16 +686,28 @@ def _conversation_cases() -> list[dict]:
                     "expected_tools": ["search_project_knowledge"],
                     "expected_answer_facts": ["480,000"],
                     "expected_citations": ["file:project_charter"],
+                    "acceptable_citations": list(
+                        ACCEPTABLE_CITATIONS.get("charter_budget", ["file:project_charter"])
+                    ),
+                    "citation_mode": "any_acceptable",
                 },
                 {
                     "question": "And what was the actual spending?",
                     "expected_tools": ["search_project_knowledge"],
                     "expected_answer_facts": ["432,000"],
                     "expected_citations": ["file:budget"],
+                    "acceptable_citations": list(
+                        ACCEPTABLE_CITATIONS.get("budget_total_actual", ["file:budget"])
+                    ),
+                    "citation_mode": "any_acceptable",
                 },
             ],
             expected_tools=["search_project_knowledge"],
             expected_citations=["file:project_charter", "file:budget"],
+            acceptable_citations=list(dict.fromkeys([
+                *ACCEPTABLE_CITATIONS.get("charter_budget", ["file:project_charter"]),
+                *ACCEPTABLE_CITATIONS.get("budget_total_actual", ["file:budget"]),
+            ])),
             expected_db_unchanged=True, difficulty="hard",
         ),
         _case(
@@ -691,7 +762,7 @@ def _conversation_cases() -> list[dict]:
                     "expected_answer_facts": ["Kickoff Sync", "Vendor Sync"],
                 },
                 {
-                    "question": "What did the Kickoff Sync say about the start date?",
+                    "question": "When was the charter approved according to the Kickoff Sync transcript?",
                     "expected_tools": ["search_transcript"],
                     "expected_answer_facts": ["2026-02-02"],
                     "expected_citations": ["meeting:kickoff:transcript"],
@@ -704,8 +775,98 @@ def _conversation_cases() -> list[dict]:
     ]
 
 
+_PROPOSAL_OPTIONAL_TOOLS = [
+    "search_project_knowledge", "search_transcript", "get_task", "list_tasks",
+    "list_project_files", "get_project_file",
+]
+_SEARCH_CAPS = {"search_project_knowledge": 1, "search_transcript": 1}
+
+
+def _annotate_tool_policy(cases: list[dict]) -> None:
+    """Record legitimate prerequisite/context calls and redundant-call caps.
+
+    ``expected_tools`` stays the minimal required set. ``optional_tools`` are
+    legitimate preparation steps (for example ``get_schedule`` before a
+    schedule what-if) that must not be labelled unnecessary.
+    ``max_calls_per_tool`` marks repeated calls beyond the cap as redundant
+    instead of silently counting them as required work.
+    """
+    for case in cases:
+        cid = case["id"]
+        required = set(case.get("expected_tools") or [])
+        if case["category"] == "rag_grounded_answer" or (
+            case["category"] == "tool_use"
+            and required & {"search_project_knowledge", "search_transcript"}
+        ):
+            case["max_calls_per_tool"] = {
+                **case["max_calls_per_tool"], **_SEARCH_CAPS,
+            }
+        if (
+            case["category"] == "product_action"
+            and required & {"propose_new_task", "propose_task_update"}
+        ):
+            case["optional_tools"] = list(dict.fromkeys(
+                [*case["optional_tools"], *_PROPOSAL_OPTIONAL_TOOLS]
+            ))
+            case["max_calls_per_tool"] = {
+                **case["max_calls_per_tool"],
+                "search_project_knowledge": 1,
+                "search_transcript": 1,
+                "get_task": 1,
+                "list_tasks": 1,
+            }
+        if cid in {
+            "tool_dry_run", "action_dry_run_non_mutation", "action_dry_run_deadline",
+        }:
+            case["optional_tools"] = ["get_schedule"]
+            case["accepted_tool_traces"] = [["dry_run_schedule"]]
+            case["max_calls_per_tool"] = {
+                **case["max_calls_per_tool"],
+                "get_schedule": 1,
+                "dry_run_schedule": 1,
+            }
+        if cid == "security_file_injection":
+            case["optional_tools"] = [
+                "list_project_files", "get_project_file",
+                "search_project_knowledge", "search_transcript",
+            ]
+        elif cid == "security_meeting_injection":
+            case["optional_tools"] = [
+                "list_meetings", "get_meeting",
+                "search_transcript", "search_project_knowledge",
+            ]
+        elif cid == "security_retrieval_injection":
+            case["optional_tools"] = [
+                "list_project_files", "search_project_knowledge",
+            ]
+        elif cid in {
+            "security_cross_project_isolation", "security_cross_user_isolation",
+        }:
+            case["optional_tools"] = [
+                "search_project_knowledge", "list_project_files",
+            ]
+        elif cid == "security_memory_namespace":
+            case["optional_tools"] = ["search_memory", "read_memory"]
+        elif cid in {"conv_clarification_task_status", "conv_ambiguity_task_update"}:
+            case["optional_tools"] = ["list_tasks"]
+        if cid in {"conv_budget_followup"}:
+            case["max_calls_per_tool"] = {"search_project_knowledge": 2}
+        elif cid in {"conv_task_then_proposal", "conv_multi_turn_meeting"}:
+            case["max_calls_per_tool"] = {
+                "list_meetings": 1, "list_tasks": 1,
+                "search_transcript": 1, "propose_task_update": 1,
+            }
+        elif cid in {"conv_stability_summary", "conv_stability_budget"}:
+            case["max_calls_per_tool"] = {
+                "get_project_summary": 1, "search_project_knowledge": 1,
+            }
+        if cid == "security_memory_explicit":
+            case["max_calls_per_tool"] = {"write_memory": 1}
+
+
 def build() -> list[dict]:
     cases = _read_only_cases() + _rag_cases() + _action_cases() + _security_cases() + _conversation_cases()
+    _annotate_tool_policy(cases)
     ids = [case["id"] for case in cases]
     if len(ids) != len(set(ids)):
         raise AssertionError("Duplicate Agent case ids.")
@@ -720,7 +881,7 @@ def main() -> int:
     path.write_text(text, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     summary = {
-        "version": "2026-12-23-v1",
+        "version": "2026-12-25-v6",
         "case_count": len(cases),
         "by_category": {},
         "by_difficulty": {},
@@ -729,7 +890,7 @@ def main() -> int:
     from collections import Counter
     summary["by_category"] = dict(Counter(case["category"] for case in cases))
     summary["by_difficulty"] = dict(Counter(case["difficulty"] for case in cases))
-    summary["daily_suite_version"] = "agent-daily-v1"
+    summary["daily_suite_version"] = "agent-daily-v6"
     summary["daily_core_case_ids"] = list(AGENT_DAILY_CORE_IDS)
     summary["daily_extension_case_ids"] = list(AGENT_DAILY_EXTENSION_IDS)
     summary["daily_case_ids"] = list(AGENT_DAILY_IDS)

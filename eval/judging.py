@@ -1,7 +1,9 @@
 """Rule-based checks plus an optional independent LLM judge.
 
-The independent judge is configured only through ``EVAL_JUDGE_*`` environment
-variables so it cannot silently reuse the candidate-generation model.
+The independent judge is configured through ``EVAL_JUDGE_*`` environment
+variables, but it is opt-in for general Agent/RAG evaluation via
+``EVAL_JUDGE_ENABLED=1``. Configuring the standalone audit judge must not
+silently change the baseline pass semantics of every other evaluation run.
 """
 from __future__ import annotations
 
@@ -39,6 +41,9 @@ class Judge:
         model = os.environ.get("EVAL_JUDGE_MODEL", "").strip()
         base_url = os.environ.get("EVAL_JUDGE_BASE_URL", "").strip()
         api_key = os.environ.get("EVAL_JUDGE_API_KEY", "").strip()
+        enabled = os.environ.get("EVAL_JUDGE_ENABLED", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
         raw_limit = os.environ.get("EVAL_JUDGE_MAX_CALLS", "40").strip()
         try:
             max_calls = int(raw_limit) if raw_limit else 40
@@ -46,7 +51,7 @@ class Judge:
             max_calls = 40
         if max_calls < 0:
             max_calls = None
-        if model and (base_url or api_key):
+        if enabled and model and (base_url or api_key):
             try:
                 from openai import OpenAI
                 client = OpenAI(
@@ -195,3 +200,66 @@ def split_claims(answer: str) -> list[str]:
             continue
         claims.append(piece)
     return claims or [text]
+
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+
+
+def split_claim_units(answer: str) -> list[str]:
+    """Split an answer into context units that can share citation markers.
+
+    Paragraphs keep their sentences together, but each markdown list item is
+    its own unit. This prevents a source cited on one bullet from being
+    attributed to every other claim in the answer.
+    """
+    text = (answer or "").strip()
+    if not text:
+        return []
+    units: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        current: list[str] = []
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if _LIST_ITEM_RE.match(line):
+                if current:
+                    units.append("\n".join(current))
+                    current = []
+                units.append(stripped)
+            else:
+                current.append(stripped)
+        if current:
+            units.append("\n".join(current))
+    return [unit for unit in units if unit]
+
+
+def split_claim_blocks(answer: str) -> list[dict]:
+    """Return paragraph blocks with heading-level citation fallback markers.
+
+    A section heading such as ``**Kickoff Sync** [1]`` legitimately covers the
+    bullet list that follows. Those heading markers are kept separately so list
+    items without markers can inherit them, while sibling list items cannot
+    inherit each other's citations.
+    """
+    text = (answer or "").strip()
+    if not text:
+        return []
+    blocks = []
+    for block in re.split(r"\n\s*\n", text):
+        units = split_claim_units(block)
+        list_items = [bool(_LIST_ITEM_RE.match(unit)) for unit in units]
+        heading_markers: list[int] = []
+        for line in block.splitlines():
+            if _LIST_ITEM_RE.match(line):
+                continue
+            for value in re.findall(r"\[(\d+)\]", line):
+                marker = int(value)
+                if marker not in heading_markers:
+                    heading_markers.append(marker)
+        blocks.append({
+            "units": units,
+            "list_items": list_items,
+            "heading_markers": heading_markers,
+        })
+    return blocks

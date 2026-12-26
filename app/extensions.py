@@ -1,3 +1,5 @@
+import logging
+
 from celery import Celery
 from flask_login import LoginManager
 from flask_sqlalchemy import SQLAlchemy
@@ -9,6 +11,7 @@ db = SQLAlchemy()
 login_manager = LoginManager()
 csrf = CSRFProtect()
 celery = Celery("mom")
+log = logging.getLogger("mom.extensions")
 
 login_manager.login_view = "auth.login"
 login_manager.login_message = "Please sign in to continue."
@@ -46,3 +49,17 @@ def sync_schema() -> None:
                 ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" ' \
                       f"{column.type.compile(engine.dialect)}"
                 conn.execute(text(ddl))
+        if engine.dialect.name in {"sqlite", "postgresql"}:
+            try:
+                conn.execute(text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_assistant_proposal_pending_fingerprint "
+                    "ON assistant_proposal (project_id, kind, fingerprint) "
+                    "WHERE status = 'pending' AND fingerprint IS NOT NULL"
+                ))
+            except Exception:  # existing duplicate legacy rows must be cleaned manually
+                log.warning(
+                    "Could not create partial unique index for pending proposal "
+                    "idempotency; concurrent duplicate proposals may remain possible.",
+                    exc_info=True,
+                )

@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-23-v1",
+  "version": "2026-12-25-v6",
   "case_count": 79,
   "by_category": {
     "tool_use": 24,
@@ -13,8 +13,8 @@
     "medium": 27,
     "hard": 17
   },
-  "sha256": "9af30e3e6ef7123d016d839ecaa915fb962e9f8733c5982a36dec077cf48748c",
-  "daily_suite_version": "agent-daily-v1",
+  "sha256": "b27fd5f2044d8e06ba0edc16f9e75df54e9bd7378639d19b9b3d61e9b3f9c139",
+  "daily_suite_version": "agent-daily-v6",
   "daily_core_case_ids": [
     "tool_search_knowledge_budget",
     "tool_search_training_pass",

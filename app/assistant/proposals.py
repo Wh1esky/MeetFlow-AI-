@@ -1,6 +1,9 @@
 """Normalisation, validation and application of Assistant proposals (P2)."""
+import hashlib
 import json
 from datetime import date
+
+from flask import current_app
 
 from app.extensions import db
 from app.action_center import (
@@ -16,6 +19,7 @@ KIND_LABELS = {
     "new_task": "New task",
     "task_update": "Update task",
     "meeting_link": "Link meeting",
+    "memory_write": "Memory update",
 }
 TASK_STATUSES = {"pending", "in_progress", "completed", "cancelled"}
 TASK_CHANGE_FIELDS = ("title", "owner", "status", "deadline_date", "duration_days")
@@ -48,6 +52,15 @@ def _parse_duration(value):
     if duration <= 0:
         raise ValueError("Duration must be at least 1 working day.")
     return duration
+
+
+def proposal_fingerprint(kind: str, payload: dict) -> str:
+    """Stable fingerprint for payload-level proposal idempotency."""
+    canonical = json.dumps(
+        payload or {}, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"), default=str,
+    )
+    return hashlib.sha256(f"{kind}\0{canonical}".encode("utf-8")).hexdigest()
 
 
 def _citation_numbers(value, sources_by_index: dict) -> list[int]:
@@ -138,6 +151,11 @@ def normalise_proposals(raw_proposals, project, sources: list[dict]) -> list[dic
                 if meeting is None:
                     continue
                 payload = {"meeting_id": meeting.id, "meeting_title": meeting.title}
+            elif kind == "memory_write":
+                content = _text(item.get("content"), 1000)
+                if not content:
+                    continue
+                payload = {"content": content}
         except (TypeError, ValueError):
             continue
         if payload is None:
@@ -188,14 +206,24 @@ def proposal_sources_valid(proposal, project) -> bool:
                 return False
         elif target_type == "meeting":
             meeting_id = _as_int(target.get("meeting_id"))
-            if (
-                meeting_id is None
-                or db.session.get(Meeting, meeting_id) is None
-                or ProjectMeeting.query.filter_by(
-                    project_id=project.id, meeting_id=meeting_id,
-                ).first() is None
-            ):
+            meeting = db.session.get(Meeting, meeting_id) if meeting_id else None
+            if meeting is None:
                 return False
+            linked_here = ProjectMeeting.query.filter_by(
+                project_id=project.id, meeting_id=meeting_id,
+            ).first()
+            if linked_here is None:
+                # A pending meeting_link proposal cites an unlinked meeting as
+                # its target evidence. It stays valid only while that meeting
+                # still belongs to the project owner and is not linked elsewhere.
+                if not (
+                    proposal.kind == "meeting_link"
+                    and meeting.user_id == project.user_id
+                    and ProjectMeeting.query.filter_by(
+                        meeting_id=meeting_id,
+                    ).first() is None
+                ):
+                    return False
         elif target_type == "project":
             if _as_int(target.get("project_id")) != project.id:
                 return False
@@ -292,5 +320,17 @@ def apply_proposal(project, proposal, user_id: int, recalculate: bool = False) -
         ensure_meeting_project(project, meeting, user_id)
         db.session.flush()
         return f'Meeting "{meeting.title}" linked to the project.', f"meeting:{meeting.id}"
+
+    if proposal.kind == "memory_write":
+        content = _text(payload.get("content"), 1000)
+        if not content:
+            raise ValueError("The memory proposal has no content.")
+        from app.assistant.agent.memory import append_memory_fact
+
+        owner_id = proposal.conversation.user_id if proposal.conversation is not None else user_id
+        path = append_memory_fact(
+            current_app.config["DATA_DIR"], owner_id, project.id, content,
+        )
+        return "Memory saved for this project.", f"memory:{path}"
 
     raise ValueError("Unsupported proposal kind.")

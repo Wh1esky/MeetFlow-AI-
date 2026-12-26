@@ -12,6 +12,8 @@ from app.models import Meeting, User
 from app.action_center import ActionCandidate, Project, ProjectMeeting, ProjectTask
 from app.change_center import ChangeSet
 from app.assistant.agent.deps import ProjectAgentDeps
+from app.assistant.agent.retry import ToolCallFailed, call_with_retry
+from app.assistant.cancellation import ensure_not_cancelled
 from app.assistant.models import ProjectFile
 from app.assistant.retrieval import search_chunks
 from app.assistant.text_extract import format_locator
@@ -20,8 +22,32 @@ from app.assistant.tools import (
     execute_tool,
 )
 
+def _evidence_search_guard(ctx: RunContext[ProjectAgentDeps]) -> dict | None:
+    """Bound evidence searches per turn; proposals get the strictest cap."""
+    limit = ctx.deps.evidence_search_limit
+    if limit is None:
+        limit = 1 if ctx.deps.skill_name in {
+            "task_proposal", "meeting_proposal",
+        } else 2
+    count = ctx.deps.tool_call_counts.get("evidence_search", 0) + 1
+    ctx.deps.tool_call_counts["evidence_search"] = count
+    if count > limit:
+        amount = "one" if limit == 1 else str(limit)
+        noun = "search" if limit == 1 else "searches"
+        return {
+            "ok": False,
+            "policy_stop": True,
+            "error": (
+                f"Only {amount} evidence {noun} is allowed for this request. "
+                "Use the evidence already returned, answer from it, or ask a "
+                "focused clarification instead of searching again."
+            ),
+        }
+    return None
+
 
 def _load_project(ctx: RunContext[ProjectAgentDeps]) -> tuple[Project | None, str | None]:
+    ensure_not_cancelled(ctx.deps.request_id)
     project = db.session.get(Project, ctx.deps.project_id)
     if project is None:
         return None, "Project not found."
@@ -35,7 +61,13 @@ def _run_existing(ctx: RunContext[ProjectAgentDeps], name: str, arguments: dict[
     project, error = _load_project(ctx)
     if error:
         return {"ok": False, "error": error}
-    result = execute_tool(name, arguments, project)
+    try:
+        result, _attempts = call_with_retry(
+            lambda: execute_tool(name, arguments, project),
+            max_attempts=2,
+        )
+    except ToolCallFailed as exc:
+        return {"ok": False, "error": str(exc)}
     return _attach_sources(ctx, result)
 
 
@@ -60,11 +92,35 @@ def search_project_knowledge(
     Use this for questions about documents, meeting discussions, decisions and evidence.
     Results include sources with citation indexes.
     """
-    return _run_existing(
-        ctx,
-        "search_project_knowledge",
-        {"query": query, "top_k": top_k},
-    )
+    blocked = _evidence_search_guard(ctx)
+    if blocked:
+        return blocked
+    project, error = _load_project(ctx)
+    if error:
+        return {"ok": False, "error": error}
+    try:
+        result, _attempts = call_with_retry(
+            lambda: execute_tool(
+                "search_project_knowledge", {"query": query, "top_k": top_k}, project,
+            ),
+            max_attempts=2,
+        )
+    except ToolCallFailed as exc:
+        return {"ok": False, "error": str(exc)}
+    preferred = ctx.deps.preferred_meeting_source
+    if result.get("ok") and preferred in {"meeting_transcript", "meeting_minutes"}:
+        sources = [
+            source for source in result.get("sources", [])
+            if source.get("kind") == preferred
+        ]
+        refs = {source.get("ref") for source in sources}
+        data = dict(result.get("data") or {})
+        data["chunks"] = [
+            chunk for chunk in data.get("chunks") or []
+            if chunk.get("ref") in refs
+        ]
+        result = {**result, "data": data, "sources": sources}
+    return _attach_sources(ctx, result)
 
 
 def get_project_summary(ctx: RunContext[ProjectAgentDeps]) -> dict:
@@ -165,6 +221,70 @@ def get_meeting(ctx: RunContext[ProjectAgentDeps], meeting_id: int) -> dict:
     )
 
 
+def get_meeting_candidate(ctx: RunContext[ProjectAgentDeps], meeting_id: int) -> dict:
+    """Check whether a meeting can be proposed for linking to the current project.
+
+    Unlike get_meeting, this also finds meetings that are not linked yet. It
+    returns available=true with a meeting source only when the meeting exists,
+    belongs to the project owner, and is not already linked to any project.
+    Unavailable results are returned as data (not tool errors) so the assistant
+    can stop and clarify instead of retrying other searches.
+    """
+    project, error = _load_project(ctx)
+    if error:
+        return {"ok": False, "error": error}
+    meeting = db.session.get(Meeting, meeting_id)
+    if meeting is None or meeting.user_id != project.user_id:
+        return {
+            "ok": True,
+            "data": {"available": False, "reason": "not_found", "meeting": None},
+            "sources": [],
+        }
+    if ProjectMeeting.query.filter_by(
+        project_id=project.id, meeting_id=meeting.id,
+    ).first() is not None:
+        return {
+            "ok": True,
+            "data": {
+                "available": False,
+                "reason": "already_linked_to_project",
+                "meeting": {"id": meeting.id, "title": meeting.title},
+            },
+            "sources": [],
+        }
+    if ProjectMeeting.query.filter_by(meeting_id=meeting.id).first() is not None:
+        return {
+            "ok": True,
+            "data": {
+                "available": False,
+                "reason": "already_linked_to_other_project",
+                "meeting": {"id": meeting.id, "title": meeting.title},
+            },
+            "sources": [],
+        }
+    return _attach_sources(
+        ctx,
+        {
+            "ok": True,
+            "data": {
+                "available": True,
+                "reason": None,
+                "meeting": {
+                    "id": meeting.id,
+                    "title": meeting.title,
+                    "status": meeting.status,
+                    "created_at": meeting.created_at.isoformat() if meeting.created_at else None,
+                    "has_transcript": bool((meeting.transcript or "").strip()),
+                    "has_minutes": bool((meeting.minutes_of_meeting or "").strip()),
+                    "minutes_excerpt": _excerpt(meeting.minutes_of_meeting, limit=1200),
+                    "transcript_excerpt": _excerpt(meeting.transcript, limit=1200),
+                },
+            },
+            "sources": [_meeting_source(meeting)],
+        },
+    )
+
+
 def search_transcript(
     ctx: RunContext[ProjectAgentDeps],
     query: str,
@@ -172,6 +292,9 @@ def search_transcript(
     top_k: int = 5,
 ) -> dict:
     """Search linked meeting transcripts or minutes. Optionally restrict to one meeting."""
+    blocked = _evidence_search_guard(ctx)
+    if blocked:
+        return blocked
     project, error = _load_project(ctx)
     if error:
         return {"ok": False, "error": error}
@@ -191,7 +314,13 @@ def search_transcript(
         chunk for chunk in candidates
         if chunk.source_type in {"meeting_transcript", "meeting_minutes"}
         and (meeting_id is None or chunk.meeting_id == meeting_id)
-    ][:limit]
+    ]
+    preferred = ctx.deps.preferred_meeting_source
+    if preferred in {"meeting_transcript", "meeting_minutes"}:
+        # A transcript-specific question must not silently fall back to notes
+        # (or vice versa); return no evidence instead of the wrong source type.
+        chunks = [chunk for chunk in chunks if chunk.source_type == preferred]
+    chunks = chunks[:limit]
     return _attach_sources(
         ctx,
         {
@@ -351,6 +480,7 @@ READ_TOOLS = [
     dry_run_schedule,
     list_meetings,
     get_meeting,
+    get_meeting_candidate,
     search_transcript,
     list_project_files,
     get_project_file,

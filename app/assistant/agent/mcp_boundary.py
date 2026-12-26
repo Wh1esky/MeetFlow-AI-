@@ -1,8 +1,8 @@
 """MCP-ready capability boundary without coupling the domain to a transport SDK.
 
-The registry models MCP's server/tool/resource boundary. A future stdio or HTTP
-adapter can translate these manifests to the official MCP SDK without exposing
-the database or bypassing the existing Policy/Approval layers.
+The registry models MCP's server/tool/resource boundary. The read-only stdio
+adapter in ``app.assistant.mcp_server`` translates this boundary into JSON-RPC
+calls without exposing the database or bypassing Policy/Approval layers.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ def build_project_context_manifest() -> McpServerManifest:
             McpCapability(name="get_task", kind="tool"),
             McpCapability(name="get_schedule", kind="tool"),
             McpCapability(name="dry_run_schedule", kind="tool"),
+            McpCapability(name="get_meeting_candidate", kind="tool"),
             McpCapability(name="get_meeting", kind="tool"),
             McpCapability(name="list_meetings", kind="tool"),
             McpCapability(name="search_transcript", kind="tool"),
@@ -53,9 +54,6 @@ def build_project_context_manifest() -> McpServerManifest:
             McpCapability(name="get_project_file", kind="tool"),
             McpCapability(name="list_change_sets", kind="tool"),
             McpCapability(name="list_candidates", kind="tool"),
-            McpCapability(name="propose_new_task", kind="tool", read_only=False, requires_approval=True),
-            McpCapability(name="propose_task_update", kind="tool", read_only=False, requires_approval=True),
-            McpCapability(name="propose_meeting_link", kind="tool", read_only=False, requires_approval=True),
             McpCapability(name="project://{project_id}/summary", kind="resource"),
             McpCapability(name="project://{project_id}/evidence/{source_id}", kind="resource"),
         ),

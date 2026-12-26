@@ -165,7 +165,7 @@ def _memory_file_count(env, project_id: int) -> int:
 
 
 def _run_turn(env, fixture: Fixture, question: str) -> tuple[dict, float]:
-    from app.assistant.agent.runtime import run_assistant_agent
+    from app.assistant.orchestrator import run_assistant_agent
     from app.assistant.models import AssistantConversation
     from app.extensions import db
 

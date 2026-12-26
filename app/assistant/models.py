@@ -112,6 +112,9 @@ class AssistantConversation(db.Model):
         db.Integer, db.ForeignKey("meetings.id", ondelete="SET NULL"), nullable=True, index=True,
     )
     title = db.Column(db.String(200), nullable=False, default="New conversation")
+    summary = db.Column(db.Text, nullable=True, default="")
+    summarized_until_message_id = db.Column(db.Integer, nullable=True)
+    summary_updated_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=utcnow, index=True)
     updated_at = db.Column(db.DateTime, default=utcnow, index=True)
 
@@ -136,6 +139,7 @@ class AssistantMessage(db.Model):
     content = db.Column(db.Text, nullable=False, default="")
     tool_calls_json = db.Column(db.Text, nullable=False, default="[]")
     citations_json = db.Column(db.Text, nullable=False, default="{}")
+    workflow_json = db.Column(db.Text, nullable=True, default="{}")
     created_at = db.Column(db.DateTime, default=utcnow, index=True)
 
     conversation = db.relationship("AssistantConversation", back_populates="messages")
@@ -152,6 +156,15 @@ class AssistantMessage(db.Model):
         value.setdefault("sources", [])
         return value
 
+    @property
+    def workflow_data(self) -> dict:
+        try:
+            value = json.loads(self.workflow_json or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+
 class AssistantProposal(db.Model):
     """A pending suggestion created by the Assistant; never auto-applied."""
 
@@ -164,10 +177,12 @@ class AssistantProposal(db.Model):
     project_id = db.Column(
         db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True,
     )
+    source_request_id = db.Column(db.String(64), nullable=True)
     meeting_id = db.Column(
         db.Integer, db.ForeignKey("meetings.id", ondelete="SET NULL"), nullable=True,
     )
     kind = db.Column(db.String(32), nullable=False)
+    fingerprint = db.Column(db.String(64), nullable=True, index=True)
     payload_json = db.Column(db.Text, nullable=False, default="{}")
     sources_json = db.Column(db.Text, nullable=False, default="[]")
     status = db.Column(db.String(16), nullable=False, default="pending", index=True)
@@ -205,6 +220,7 @@ class AssistantProposal(db.Model):
             "new_task": "New task",
             "task_update": "Update task",
             "meeting_link": "Link meeting",
+            "memory_write": "Memory update",
         }.get(self.kind, (self.kind or "Proposal").replace("_", " ").title())
 
     @property
@@ -216,6 +232,8 @@ class AssistantProposal(db.Model):
             return payload.get("task_title") or f"Task #{payload.get('task_id', '?')}"
         if self.kind == "meeting_link":
             return payload.get("meeting_title") or f"Meeting #{payload.get('meeting_id', '?')}"
+        if self.kind == "memory_write":
+            return (payload.get("content") or "Memory update")[:120]
         return self.kind_label
 
     @property
@@ -248,4 +266,6 @@ class AssistantProposal(db.Model):
             return " · ".join(parts) or "No changes specified."
         if self.kind == "meeting_link":
             return "Link this meeting to the project after you confirm."
+        if self.kind == "memory_write":
+            return "Save this to long-term project memory after you confirm."
         return ""

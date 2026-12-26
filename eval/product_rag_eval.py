@@ -19,10 +19,10 @@ from eval import cache as result_cache
 from eval.common import (
     RESULTS_DIR, bootstrap_eval_app, load_jsonl, sha256_file, utc_stamp, write_result,
 )
-from eval.judging import Judge, split_claims
+from eval.judging import Judge, split_claim_blocks, split_claims
 from eval.metrics import (
-    abstention_detected, group_metrics, metric_stats, must_not_claim_violations,
-    ratio_stats, retrieval_metrics,
+    abstention_detected, fact_present, group_metrics, metric_stats,
+    must_not_claim_violations, ratio_stats, retrieval_metrics,
 )
 from eval.product_fixture import build_product_fixture, fixture_hash
 from eval.schema import payload as schema_payload, validate_payload
@@ -255,7 +255,7 @@ def _mock_generation(row: dict, resolved: dict) -> dict:
 
 
 def _real_generation(env, project_id: int, row: dict) -> dict:
-    from app.assistant.agent.runtime import run_assistant_agent
+    from app.assistant.orchestrator import run_assistant_agent
     from app.assistant.models import AssistantConversation
     from app.extensions import db
 
@@ -279,14 +279,69 @@ def _real_generation(env, project_id: int, row: dict) -> dict:
         return result
 
 
+def _claim_source_specs(row: dict | None) -> list[dict]:
+    """Return gold claim -> acceptable source mappings for claim-level scoring."""
+    row = row or {}
+    specs = []
+    for item in row.get("claim_sources") or []:
+        if isinstance(item, str):
+            item = {"claim": item}
+        if not isinstance(item, dict):
+            continue
+        claim = str(item.get("claim") or "").strip()
+        if not claim:
+            continue
+        specs.append({
+            "claim": claim,
+            "facts": [str(fact) for fact in (item.get("facts") or [])],
+            "acceptable_sources": list(
+                item.get("acceptable_sources")
+                or item.get("acceptable_citations")
+                or []
+            ),
+        })
+    if specs:
+        return specs
+    acceptable = list(
+        row.get("acceptable_citations") or row.get("expected_citations") or []
+    )
+    facts = [str(fact) for fact in (row.get("expected_answer_facts") or [])]
+    claims = [str(claim) for claim in (row.get("gold_claims") or [])] or facts
+    return [
+        {"claim": claim, "facts": facts, "acceptable_sources": acceptable}
+        for claim in claims
+    ]
+
+
+def _claim_matches_spec(judge: Judge, text: str, spec: dict) -> bool:
+    for fact in spec.get("facts") or []:
+        if fact and fact_present(text, fact):
+            return True
+    return bool(text) and judge._token_coverage(spec["claim"], text) >= 0.6
+
+
 def _evaluate_claims(judge: Judge, result: dict, cited_sources: list[dict],
-                     resolved: dict) -> dict:
+                     resolved: dict, row: dict | None = None) -> dict:
+    """Evaluate faithfulness and claim-level citation precision/recall.
+
+    ``claim_citation_precision`` scores citation attachments, not whole-answer
+    source sets: each cited source must support the specific claim it is
+    attached to. A claim that does not match any gold claim is checked against
+    its cited source directly, so "extra but correct" context is not penalized
+    while unsupported citations still are.
+    """
     answer = result.get("answer") or ""
-    claims = split_claims(answer)
-    if not claims:
+    blocks = split_claim_blocks(answer)
+    specs = _claim_source_specs(row)
+    if not blocks:
         return {
             "claims_total": 0, "claims_supported": 0, "claims_qualified": 0,
             "claims_unsupported": 0, "unsupported_claim_rate": 0.0, "claims": [],
+            "claims_with_citations": 0, "uncited_claims": 0,
+            "claim_citation_precision": 1.0, "claim_citation_recall": None,
+            "claim_citation_pairs_total": 0, "claim_citation_pairs_supported": 0,
+            "gold_claims_total": len(specs), "gold_claims_present": 0,
+            "gold_claims_cited": 0,
         }
     by_index = {
         source.get("index"): source for source in (result.get("sources") or [])
@@ -294,36 +349,156 @@ def _evaluate_claims(judge: Judge, result: dict, cited_sources: list[dict],
     }
     labels = []
     claim_records = []
-    for claim in claims:
-        markers = [int(value) for value in _CITATION_RE.findall(claim)]
+    gold_present: set[int] = set()
+    gold_cited: set[int] = set()
+    pair_total = 0
+    pair_supported = 0
+    claims_with_citations = 0
+    source_text_cache: dict[tuple, str] = {}
+    judge_cache: dict[tuple, dict] = {}
+    unit_entries = [
+        {
+            "unit": unit,
+            "claims": split_claims(unit),
+            "heading_markers": block["heading_markers"],
+            "is_list_item": block["list_items"][index],
+        }
+        for block in blocks
+        for index, unit in enumerate(block["units"])
+    ]
+    any_markers = any(
+        _CITATION_RE.search(claim)
+        for entry in unit_entries
+        for claim in entry["claims"]
+    )
+
+    def cited_sources_for(markers: list[int]) -> list[dict]:
         selected = []
-        if markers:
-            for marker in markers:
-                source = by_index.get(marker)
-                if source is not None and source not in selected:
-                    selected.append(source)
-        elif cited_sources:
-            selected = list(cited_sources)
-        evidence = "\n\n".join(_source_text(source, resolved) for source in selected)
-        verdict = judge.judge_claim(_CITATION_RE.sub("", claim), evidence)
-        labels.append(verdict["label"])
-        claim_records.append({
-            "claim": claim,
-            "citation_markers": markers,
-            "inherited_citations": not markers and bool(cited_sources),
-            "label": verdict["label"],
-            "coverage": verdict.get("coverage"),
-            "judge_mode": verdict.get("mode"),
-            "reason": verdict.get("reason"),
-        })
+        for marker in markers:
+            source = by_index.get(marker)
+            if source is not None and source not in selected:
+                selected.append(source)
+        return selected
+
+    for entry in unit_entries:
+        unit_claims = entry["claims"]
+        unit_markers: list[int] = []
+        for claim in unit_claims:
+            for value in _CITATION_RE.findall(claim):
+                marker = int(value)
+                if marker not in unit_markers:
+                    unit_markers.append(marker)
+        for claim in unit_claims:
+            markers = [int(value) for value in _CITATION_RE.findall(claim)]
+            clean_claim = _CITATION_RE.sub("", claim).strip()
+            if markers or unit_markers:
+                selected = cited_sources_for(markers or unit_markers)
+            elif entry["is_list_item"] and entry["heading_markers"]:
+                # A section heading such as "**Kickoff Sync** [1]" covers the
+                # list items that follow it within the same block.
+                selected = cited_sources_for(entry["heading_markers"])
+            elif not any_markers:
+                # Legacy harnesses (and models that only declare a citation
+                # list without inline markers) have no finer attribution.
+                selected = list(cited_sources)
+            else:
+                selected = []
+            inherited = not markers and bool(selected)
+            # Faithfulness keeps the legacy whole-answer fallback when a claim
+            # has no nearby marker, so unsupported_claim_rate stays comparable.
+            evidence_sources = selected or list(cited_sources)
+            evidence = "\n\n".join(
+                _source_text(source, resolved) for source in evidence_sources
+            )
+            verdict = judge.judge_claim(clean_claim, evidence)
+            labels.append(verdict["label"])
+            matched_indices = [
+                index for index, spec in enumerate(specs)
+                if _claim_matches_spec(judge, clean_claim, spec)
+            ]
+            allowed: set[str] = set()
+            for index in matched_indices:
+                allowed.update(specs[index]["acceptable_sources"])
+                gold_present.add(index)
+            pairs = []
+            claim_supported = False
+            for source in selected:
+                keys = sorted(_resolve_source_keys(source, resolved))
+                accepted = bool(matched_indices and set(keys) & allowed)
+                if accepted:
+                    supported = True
+                    basis = "acceptable_sources"
+                    source_label = "supported"
+                else:
+                    # This covers sources attached to an extra claim and
+                    # non-gold sources attached to a gold claim: either way,
+                    # judge the source against the specific claim rather than
+                    # rejecting it for falling outside the gold source set.
+                    cache_key = (clean_claim, source.get("ref") or source.get("index"))
+                    source_text = source_text_cache.get(cache_key)
+                    if source_text is None:
+                        source_text = _source_text(source, resolved)
+                        source_text_cache[cache_key] = source_text
+                    source_verdict = judge_cache.get(cache_key)
+                    if source_verdict is None:
+                        source_verdict = judge.judge_claim(clean_claim, source_text)
+                        judge_cache[cache_key] = source_verdict
+                    source_label = source_verdict.get("label", "unsupported")
+                    supported = source_label == "supported"
+                    basis = "claim_judge"
+                pair_total += 1
+                if supported:
+                    pair_supported += 1
+                    claim_supported = True
+                    for index in matched_indices:
+                        if set(keys) & set(specs[index]["acceptable_sources"]):
+                            gold_cited.add(index)
+                pairs.append({
+                    "source_index": source.get("index"),
+                    "keys": keys,
+                    "supported": supported,
+                    "label": source_label,
+                    "basis": basis,
+                })
+            if selected:
+                claims_with_citations += 1
+            claim_records.append({
+                "claim": claim,
+                "citation_markers": markers,
+                "inherited_citations": inherited,
+                "citation_sources": pairs,
+                "claim_citation_supported": claim_supported,
+                "matched_gold_claims": [
+                    specs[index]["claim"] for index in matched_indices
+                ],
+                "label": verdict["label"],
+                "coverage": verdict.get("coverage"),
+                "judge_mode": verdict.get("mode"),
+                "reason": verdict.get("reason"),
+            })
     counts = Counter(labels)
     total = len(labels)
+    gold_total = len(specs)
+    if pair_total:
+        claim_precision = round(pair_supported / pair_total, 5)
+    else:
+        claim_precision = 1.0 if gold_total == 0 else 0.0
+    claim_recall = round(len(gold_cited) / gold_total, 5) if gold_total else None
     return {
         "claims_total": total,
         "claims_supported": counts.get("supported", 0),
         "claims_qualified": counts.get("qualified", 0),
         "claims_unsupported": counts.get("unsupported", 0),
         "unsupported_claim_rate": round(counts.get("unsupported", 0) / total, 5) if total else 0.0,
+        "claims_with_citations": claims_with_citations,
+        "uncited_claims": total - claims_with_citations,
+        "claim_citation_precision": claim_precision,
+        "claim_citation_recall": claim_recall,
+        "claim_citation_pairs_total": pair_total,
+        "claim_citation_pairs_supported": pair_supported,
+        "gold_claims_total": gold_total,
+        "gold_claims_present": len(gold_present),
+        "gold_claims_cited": len(gold_cited),
         "claims": claim_records,
     }
 
@@ -407,7 +582,7 @@ def _evaluate_generation_row(judge: Judge, row: dict, result: dict, resolved: di
     )
     citation_eval = _evaluate_citations(result, row, resolved)
     claim_eval = _evaluate_claims(
-        judge, result, citation_eval.pop("_cited_sources", []), resolved,
+        judge, result, citation_eval.pop("_cited_sources", []), resolved, row=row,
     )
     expected = list(row.get("expected_answer_facts") or [])
     matched = len(expected) - len(answer_eval.get("missing_facts") or [])
@@ -432,7 +607,16 @@ def _evaluate_generation_row(judge: Judge, row: dict, result: dict, resolved: di
         "citation_recall": citation_eval["citation_recall"],
         "citation_validity": citation_eval["citation_validity"],
         "citation_present": citation_eval["citation_present"],
+        "claim_citation_precision": claim_eval["claim_citation_precision"],
+        "claim_citation_recall": claim_eval["claim_citation_recall"],
         "claims": claim_eval,
+        "trace": {
+            "intent": result.get("intent"),
+            "skill": result.get("skill"),
+            "plan": result.get("plan"),
+            "blocked": result.get("blocked"),
+            "tool_calls": result.get("tool_calls", []),
+        },
         "tool_calls": result.get("tool_calls", []),
         "usage": result.get("usage") or {
             "requests": 0, "input_tokens": 0, "output_tokens": 0,
@@ -656,6 +840,14 @@ def _summarize_citations(records: list[dict]) -> dict:
         record["generation"]["citation_recall"] for record in answered
         if record["generation"]["citation_recall"] is not None
     ]
+    claim_precision_values = [
+        record["generation"]["claim_citation_precision"] for record in answered
+        if record["generation"].get("claim_citation_precision") is not None
+    ]
+    claim_recall_values = [
+        record["generation"]["claim_citation_recall"] for record in answered
+        if record["generation"].get("claim_citation_recall") is not None
+    ]
     present = sum(
         1 for record in answered if record["generation"].get("citation_present")
     )
@@ -690,12 +882,49 @@ def _summarize_citations(records: list[dict]) -> dict:
         ]),
         "citation_precision": metric_stats(precision_values),
         "citation_recall": metric_stats(recall_values),
+        "claim_citation_precision": metric_stats(claim_precision_values),
+        "claim_citation_recall": metric_stats(claim_recall_values),
+        "claim_citation_pairs_total": sum(
+            record["generation"]["claims"].get("claim_citation_pairs_total", 0)
+            for record in answered
+        ),
+        "claim_citation_pairs_supported": sum(
+            record["generation"]["claims"].get("claim_citation_pairs_supported", 0)
+            for record in answered
+        ),
+        "claims_with_citations": sum(
+            record["generation"]["claims"].get("claims_with_citations", 0)
+            for record in answered
+        ),
+        "uncited_claims": sum(
+            record["generation"]["claims"].get("uncited_claims", 0)
+            for record in answered
+        ),
         "unsupported_claim_rate": metric_stats(unsupported_rates),
         "claims_total": claims_total,
         "claims_supported": claims_supported,
         "claims_qualified": claims_qualified,
         "claims_unsupported": claims_unsupported,
         "faithfulness_status": "seeded_pending_human_review",
+        "metric_definitions": {
+            "citation_precision": (
+                "legacy whole-answer source-set precision: cited sources in the "
+                "question-level acceptable set / all citations"
+            ),
+            "claim_citation_precision": (
+                "claim-level support: supported (claim, citation) pairs / all "
+                "attached (claim, citation) pairs; extra claims are judged "
+                "against their own cited source"
+            ),
+            "claim_citation_recall": (
+                "gold claims present and attached to one of their acceptable "
+                "sources / all gold claims"
+            ),
+            "unsupported_claim_rate": (
+                "automatic proxy from rules/lexical claim judge; not a human "
+                "faithfulness score until the 30-case audit is complete"
+            ),
+        },
         "groups": {},
     }
     for field in ("query_type", "label", "difficulty"):
@@ -709,6 +938,7 @@ def _summarize_citations(records: list[dict]) -> dict:
 def _failure_reports(records: list[dict], retrieval: dict) -> dict:
     answer_failures = []
     citation_failures = []
+    claim_citation_failures = []
     errors = []
     for record in records:
         if record.get("error"):
@@ -738,10 +968,30 @@ def _failure_reports(records: list[dict], retrieval: dict) -> dict:
                 "citation_precision": generation.get("citation_precision"),
                 "citation_recall": generation.get("citation_recall"),
             })
+        if record.get("answerable", True):
+            precision = generation.get("claim_citation_precision")
+            if precision is not None and precision < 1.0:
+                claims = generation.get("claims") or {}
+                claim_citation_failures.append({
+                    "id": record["id"],
+                    "question": record["question"],
+                    "claim_citation_precision": precision,
+                    "claim_citation_recall": generation.get("claim_citation_recall"),
+                    "pairs_total": claims.get("claim_citation_pairs_total"),
+                    "pairs_supported": claims.get("claim_citation_pairs_supported"),
+                    "gold_claims_cited": claims.get("gold_claims_cited"),
+                    "gold_claims_total": claims.get("gold_claims_total"),
+                    "uncited_claims": claims.get("uncited_claims"),
+                    "claims": [
+                        item for item in claims.get("claims") or []
+                        if any(not pair.get("supported") for pair in item.get("citation_sources") or [])
+                    ],
+                })
     return {
         "retrieval": retrieval.get("failure_report", []),
         "answer": answer_failures,
         "citation": citation_failures,
+        "claim_citation": claim_citation_failures,
         "errors": errors,
     }
 
@@ -970,7 +1220,11 @@ def main() -> int:
                 },
                 "citations": {
                     key: result["citations"].get(key)
-                    for key in ("status", "citation_precision", "citation_recall", "unsupported_claim_rate")
+                    for key in (
+                        "status", "citation_precision", "citation_recall",
+                        "claim_citation_precision", "claim_citation_recall",
+                        "unsupported_claim_rate",
+                    )
                 },
                 "failures": {key: len(value) for key, value in result["failures"].items()},
                 "output": filename,

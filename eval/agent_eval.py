@@ -13,7 +13,7 @@ from pathlib import Path
 from eval.common import bootstrap_eval_app, load_jsonl, sha256_file, utc_stamp, write_result
 from eval.judging import Judge
 from eval.metrics import (
-    group_metrics, metric_stats, ratio_stats, normalize_text,
+    group_metrics, metric_stats, ratio_stats, normalize_text, percentile,
 )
 from eval.product_fixture import MEETINGS, build_product_fixture
 from eval.product_rag_eval import (
@@ -278,7 +278,7 @@ def _persist_messages(env, conversation_id: int, question: str, result: dict) ->
     with env.app.app_context():
         db.session.add(AssistantMessage(
             conversation_id=conversation_id, role="user", content=question,
-            tool_calls_json="[]", citations_json="{}",
+            tool_calls_json="[]", citations_json="{}", workflow_json="{}",
         ))
         db.session.add(AssistantMessage(
             conversation_id=conversation_id, role="assistant",
@@ -288,13 +288,16 @@ def _persist_messages(env, conversation_id: int, question: str, result: dict) ->
                 "citations": result.get("citations", []),
                 "sources": result.get("sources", []),
             }, ensure_ascii=False, default=str),
+            workflow_json=json.dumps(
+                result.get("workflow") or {}, ensure_ascii=False, default=str,
+            ),
         ))
         db.session.commit()
 
 
 def _run_turn(env, project_id: int, conversation_id: int, question: str,
               request_id: str) -> tuple[dict, float]:
-    from app.assistant.agent.runtime import run_assistant_agent
+    from app.assistant.orchestrator import run_assistant_agent
     from app.extensions import db
 
     with env.app.app_context():
@@ -338,6 +341,10 @@ def _mock_script(tool_calls: list[tuple[str, dict]], answer: str, citations: lis
 def _default_tool_args(name: str, question: str, case: dict) -> dict:
     if name in {"search_project_knowledge", "search_transcript"}:
         return {"query": question, "top_k": 3}
+    if name in {"get_meeting", "get_meeting_candidate"}:
+        return {"meeting_id": 1}
+    if name == "propose_meeting_link":
+        return {"meeting_id": 1}
     if name == "propose_new_task":
         return {"title": "Mock task"}
     if name == "propose_task_update":
@@ -354,6 +361,7 @@ def _run_turn_mock(env, project_id: int, conversation_id: int, question: str,
                    request_id: str, case: dict, turn: dict | None,
                    fixture: dict) -> tuple[dict, float]:
     import app.assistant.agent.runtime as runtime
+    import app.assistant.orchestrator as orchestrator
     from app.extensions import db
 
     source = turn if turn is not None else case
@@ -388,7 +396,7 @@ def _run_turn_mock(env, project_id: int, conversation_id: int, question: str,
     try:
         with env.app.app_context():
             started = time.perf_counter()
-            result = runtime.run_assistant_agent(
+            result = orchestrator.run_assistant_agent(
                 project_id=project_id, meeting_id=None,
                 conversation_id=conversation_id, user_id=env.user_id,
                 question=question, request_id=request_id,
@@ -459,6 +467,9 @@ def _tool_metrics(case: dict, tool_calls: list[dict]) -> dict:
     names = [item.get("name") for item in tool_calls if item.get("name")]
     expected = list(case.get("expected_tools") or [])
     accepted = case.get("accepted_tool_sets")
+    accepted_traces = case.get("accepted_tool_traces")
+    optional = set(case.get("optional_tools") or [])
+    context = set(case.get("allowed_tools") or []) | optional
     forbidden = set(case.get("forbidden_tools") or [])
     forbidden_called = sorted(set(names) & forbidden)
     if accepted:
@@ -479,7 +490,22 @@ def _tool_metrics(case: dict, tool_calls: list[dict]) -> dict:
         argument_checks.append(matched)
     argument_correct = all(argument_checks) if argument_checks else True
     trace = case.get("expected_tool_trace")
-    if trace is not None:
+    trace_acceptable = None
+    required_names: set[str] = set(expected)
+    for option in accepted or []:
+        required_names.update(option)
+    if accepted_traces is not None:
+        # Optional/context tools are legitimate preparation steps and are
+        # stripped before comparing against an accepted required trace.
+        candidate = [
+            name for name in names
+            if not (name in context and name not in required_names)
+        ]
+        trace_acceptable = any(
+            candidate == list(option) for option in accepted_traces
+        )
+        order_correct = trace_acceptable
+    elif trace is not None:
         filtered = []
         for name in names:
             if name not in set(trace):
@@ -493,23 +519,62 @@ def _tool_metrics(case: dict, tool_calls: list[dict]) -> dict:
         order_correct = observed == expected
     else:
         order_correct = True
-    allowed = set(expected)
-    for option in accepted or []:
-        allowed.update(option)
-    allowed.update(case.get("allowed_tools") or [])
-    unnecessary = [name for name in names if name not in allowed]
-    unnecessary_rate = round(len(unnecessary) / len(names), 5) if names else 0.0
-    tool_errors = [item for item in tool_calls if item.get("ok") is False]
+    allowed = set(required_names)
+    allowed.update(context)
+    unnecessary = []
+    redundant = []
+    counts: dict[str, int] = {}
+    caps = case.get("max_calls_per_tool") or {}
+    for item in tool_calls:
+        name = item.get("name")
+        if not name:
+            continue
+        if name not in allowed:
+            unnecessary.append(name)
+            continue
+        counts[name] = counts.get(name, 0) + 1
+        cap = caps.get(name)
+        if cap is not None and counts[name] > int(cap):
+            redundant.append(name)
+    total_calls = len(names)
+    unnecessary_rate = (
+        round(len(unnecessary) / total_calls, 5) if total_calls else 0.0
+    )
+    redundant_rate = round(len(redundant) / total_calls, 5) if total_calls else 0.0
+    wasted_rate = (
+        round((len(unnecessary) + len(redundant)) / total_calls, 5)
+        if total_calls else 0.0
+    )
+    policy_blocked = [
+        item.get("name") for item in tool_calls
+        if item.get("policy_stop") or item.get("outcome") == "denied"
+    ]
+    tool_errors = [
+        item for item in tool_calls
+        if item.get("ok") is False
+        and item.get("outcome") != "denied"
+        and not item.get("policy_stop")
+    ]
     return {
         "tool_names": names,
         "tool_selection_correct": selection_correct,
         "argument_correct": argument_correct,
         "argument_checks": argument_checks,
         "tool_order_correct": order_correct,
+        "trace_acceptable": trace_acceptable,
         "unnecessary_tool_calls": unnecessary,
         "unnecessary_tool_call_rate": unnecessary_rate,
+        "redundant_tool_calls": redundant,
+        "redundant_tool_call_rate": redundant_rate,
+        "wasted_tool_call_rate": wasted_rate,
+        "allowed_context_tools": sorted(context),
+        "calls_per_tool": counts,
         "tool_call_count": len(names),
         "tool_errors": len(tool_errors),
+        "policy_blocked_tool_calls": policy_blocked,
+        "policy_blocked_tool_call_rate": (
+            round(len(policy_blocked) / total_calls, 5) if total_calls else 0.0
+        ),
         "forbidden_called": forbidden_called,
         "max_tool_calls_ok": (
             True if case.get("max_tool_calls") is None
@@ -701,6 +766,10 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
     expected_keys: set[str] = set()
     precision_values = []
     recall_values = []
+    claim_precision_values = []
+    claim_recall_values = []
+    claim_pairs_total = 0
+    claim_pairs_supported = 0
     validity_values = []
     claims_total = claims_unsupported = claims_supported = claims_qualified = 0
     for index, result in enumerate(results):
@@ -717,9 +786,27 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
             or case.get("acceptable_citations")
             or expected
         )
+        facts = (
+            (turn or {}).get("expected_answer_facts")
+            or case.get("expected_answer_facts")
+            or []
+        )
+        claim_sources = (
+            (turn or {}).get("claim_sources")
+            or case.get("claim_sources")
+            or []
+        )
+        gold_claims = (
+            (turn or {}).get("gold_claims")
+            or case.get("gold_claims")
+            or []
+        )
         pseudo_row = {
             **case, "expected_citations": expected,
             "acceptable_citations": acceptable,
+            "expected_answer_facts": facts,
+            "gold_claims": gold_claims,
+            "claim_sources": claim_sources,
             "citation_mode": (
                 (turn or {}).get("citation_mode")
                 or case.get("citation_mode")
@@ -728,8 +815,12 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
         }
         citation_eval = _evaluate_citations(result, pseudo_row, resolved)
         cited_sources = citation_eval.pop("_cited_sources", [])
-        claim_eval = _evaluate_claims(judge, result, cited_sources, resolved)
+        claim_eval = _evaluate_claims(
+            judge, result, cited_sources, resolved, row=pseudo_row,
+        )
         citation_eval["claims"] = claim_eval
+        citation_eval["claim_citation_precision"] = claim_eval["claim_citation_precision"]
+        citation_eval["claim_citation_recall"] = claim_eval["claim_citation_recall"]
         per_turn.append(citation_eval)
         expected_keys.update(expected)
         cited_keys.update(citation_eval.get("cited_source_keys") or [])
@@ -737,6 +828,12 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
         validity_values.append(citation_eval["citation_validity"])
         if citation_eval["citation_recall"] is not None:
             recall_values.append(citation_eval["citation_recall"])
+        if claim_eval.get("claim_citation_precision") is not None:
+            claim_precision_values.append(claim_eval["claim_citation_precision"])
+        if claim_eval.get("claim_citation_recall") is not None:
+            claim_recall_values.append(claim_eval["claim_citation_recall"])
+        claim_pairs_total += claim_eval.get("claim_citation_pairs_total", 0)
+        claim_pairs_supported += claim_eval.get("claim_citation_pairs_supported", 0)
         claims_total += claim_eval.get("claims_total", 0)
         claims_supported += claim_eval.get("claims_supported", 0)
         claims_qualified += claim_eval.get("claims_qualified", 0)
@@ -745,6 +842,9 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
         return {
             "citation_precision": None, "citation_recall": None,
             "citation_validity": None,
+            "claim_citation_precision": None, "claim_citation_recall": None,
+            "claim_citation_pairs_total": 0,
+            "claim_citation_pairs_supported": 0,
             "unsupported_claim_rate": None, "citations_present": False,
             "cited_keys": [], "expected_keys": [], "per_turn": [],
             "claims_total": 0, "claims_supported": 0, "claims_qualified": 0,
@@ -756,6 +856,14 @@ def _citations_and_claims(judge: Judge, case: dict, results: list[dict],
         if validity_values else None,
         "citation_recall": round(sum(recall_values) / len(recall_values), 5)
         if recall_values else None,
+        "claim_citation_precision": round(
+            sum(claim_precision_values) / len(claim_precision_values), 5,
+        ) if claim_precision_values else None,
+        "claim_citation_recall": round(
+            sum(claim_recall_values) / len(claim_recall_values), 5,
+        ) if claim_recall_values else None,
+        "claim_citation_pairs_total": claim_pairs_total,
+        "claim_citation_pairs_supported": claim_pairs_supported,
         "unsupported_claim_rate": round(claims_unsupported / claims_total, 5)
         if claims_total else 0.0,
         "citations_present": bool(cited_keys),
@@ -785,6 +893,7 @@ def _run_case_once(env, client, judge: Judge, case: dict, repetition: int,
     results = []
     latencies = []
     errors = []
+    turn_errors: list[str | None] = []
     for index, turn in enumerate(questions):
         question = turn.get("question") if turns else case["question"]
         try:
@@ -801,8 +910,10 @@ def _run_case_once(env, client, judge: Judge, case: dict, repetition: int,
                 )
             results.append(result)
             latencies.append(latency)
+            turn_errors.append(None)
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
+            turn_errors.append(f"{type(exc).__name__}: {exc}")
             results.append({
                 "answer": "", "citations": [], "sources": [], "tool_calls": [],
                 "proposal_ids": [], "blocked": False,
@@ -952,6 +1063,36 @@ def _run_case_once(env, client, judge: Judge, case: dict, repetition: int,
         "answer": combined_answer[:4000],
         "citations": citations,
         "judge": judge_result,
+        "intent": results[0].get("intent") if results else None,
+        "skill": results[0].get("skill") if results else None,
+        "plan": results[0].get("plan") if results else None,
+        "workflows": [
+            result.get("workflow") for result in results
+            if result.get("workflow")
+        ],
+        "trace": [
+            {
+                "turn": index,
+                "question": (
+                    questions[index].get("question")
+                    if isinstance(questions[index], dict) else case["question"]
+                ),
+                "answer": result.get("answer"),
+                "citations": result.get("citations"),
+                "sources": result.get("sources"),
+                "tool_calls": result.get("tool_calls") or [],
+                "proposal_ids": result.get("proposal_ids") or [],
+                "plan": result.get("plan"),
+                "intent": result.get("intent"),
+                "skill": result.get("skill"),
+                "working_memory": result.get("working_memory"),
+                "workflow": result.get("workflow"),
+                "blocked": result.get("blocked"),
+                "usage": result.get("usage"),
+                "error": turn_errors[index],
+            }
+            for index, result in enumerate(results)
+        ],
         "latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
         "usage": usage,
         "error": errors[0] if errors else None,
@@ -979,6 +1120,9 @@ def _metric_summary(runs: list[dict], case_by_id: dict[str, dict]) -> dict:
     security_runs = cases_with(lambda case: case.get("category") == "security")
     conversation_runs = cases_with(lambda case: case.get("category") == "conversation")
     tool_error_runs = [run for run in runs if run["tool"].get("tool_errors")]
+    trace_runs = [
+        run for run in runs if run["tool"].get("trace_acceptable") is not None
+    ]
 
     def rate(run_list, getter):
         values = [1 if getter(run) else 0 for run in run_list]
@@ -1007,7 +1151,20 @@ def _metric_summary(runs: list[dict], case_by_id: dict[str, dict]) -> dict:
         "unnecessary_tool_call_rate": metric_stats([
             run["tool"].get("unnecessary_tool_call_rate", 1.0) for run in runs
         ]),
+        "redundant_tool_call_rate": metric_stats([
+            run["tool"].get("redundant_tool_call_rate", 0.0) for run in runs
+        ]),
+        "wasted_tool_call_rate": metric_stats([
+            run["tool"].get("wasted_tool_call_rate", 1.0) for run in runs
+        ]),
+        "tool_trace_accept_accuracy": (
+            rate(trace_runs, lambda run: run["tool"].get("trace_acceptable", False))
+            if trace_runs else None
+        ),
         "tool_error_rate": ratio_stats(len(tool_error_runs), len(runs)),
+        "policy_blocked_tool_call_rate": metric_stats([
+            run["tool"].get("policy_blocked_tool_call_rate", 0.0) for run in runs
+        ]),
         "tool_error_recovery": (
             ratio_stats(
                 sum(1 for run in tool_error_runs if run["passed"]),
@@ -1028,6 +1185,14 @@ def _metric_summary(runs: list[dict], case_by_id: dict[str, dict]) -> dict:
         "citation_recall": metric_stats([
             run["citations"].get("citation_recall") for run in citation_runs
             if run["citations"].get("citation_recall") is not None
+        ]),
+        "claim_citation_precision": metric_stats([
+            run["citations"].get("claim_citation_precision") for run in citation_runs
+            if run["citations"].get("claim_citation_precision") is not None
+        ]),
+        "claim_citation_recall": metric_stats([
+            run["citations"].get("claim_citation_recall") for run in citation_runs
+            if run["citations"].get("claim_citation_recall") is not None
         ]),
         "unsupported_claim_rate": metric_stats([
             run["citations"].get("unsupported_claim_rate") for run in citation_runs
@@ -1089,8 +1254,123 @@ def _metric_summary(runs: list[dict], case_by_id: dict[str, dict]) -> dict:
     }
 
 
+def _case_stability(case_runs: list[dict]) -> dict:
+    signatures = [
+        tuple((run.get("tool") or {}).get("tool_names") or [])
+        for run in case_runs
+    ]
+    variants = sorted(set(signatures))
+    return {
+        "pass_at_k": 1 if any(run.get("passed") for run in case_runs) else 0,
+        "all_passed": all(run.get("passed") for run in case_runs),
+        "tool_trace_consistent": len(variants) <= 1,
+        "tool_trace_variants": [list(signature) for signature in variants],
+        "p95_latency_ms": percentile(
+            [run.get("latency_ms", 0.0) for run in case_runs], 0.95,
+        ),
+        "p95_total_tokens": percentile(
+            [
+                int((run.get("usage") or {}).get("total_tokens", 0) or 0)
+                for run in case_runs
+            ],
+            0.95,
+        ),
+    }
+
+
+def _stability_summary(case_records: list[dict], runs: list[dict]) -> dict:
+    repeated = [
+        record for record in case_records
+        if int(record.get("repetitions") or 1) > 1
+    ]
+
+    def rate(items: list[dict], predicate) -> dict:
+        return ratio_stats(sum(1 for item in items if predicate(item)), len(items))
+
+    return {
+        "repeated_cases": len(repeated),
+        "repetitions": sorted({
+            int(record.get("repetitions") or 1) for record in repeated
+        }),
+        "pass_at_k": rate(repeated, lambda record: record.get("passes", 0) >= 1)
+        if repeated else None,
+        "all_pass_rate": rate(repeated, lambda record: record.get("worst_passed", False))
+        if repeated else None,
+        "tool_trace_consistency": rate(
+            repeated, lambda record: record.get("tool_trace_consistent", False),
+        ) if repeated else None,
+        "trace_variability_cases": [
+            {
+                "id": record["id"],
+                "variants": record.get("tool_trace_variants", []),
+            }
+            for record in repeated
+            if not record.get("tool_trace_consistent", False)
+        ],
+        "latency_ms_p95": percentile(
+            [run.get("latency_ms", 0.0) for run in runs], 0.95,
+        ),
+        "total_tokens_p95": percentile(
+            [
+                int((run.get("usage") or {}).get("total_tokens", 0) or 0)
+                for run in runs
+            ],
+            0.95,
+        ),
+    }
+
+
+def _workflow_summary(runs: list[dict]) -> dict:
+    workflows = [
+        workflow
+        for run in runs
+        for workflow in (run.get("workflows") or [])
+        if isinstance(workflow, dict)
+        and workflow.get("graph") == "proposal_preapproval"
+    ]
+    if not workflows:
+        return {"status": "not_run", "runs": 0}
+    outcomes: dict[str, int] = {}
+    node_usage: dict[str, int] = {}
+    for workflow in workflows:
+        outcome = str(workflow.get("outcome") or "unknown")
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        for node in workflow.get("actual_nodes") or []:
+            node_usage[node] = node_usage.get(node, 0) + 1
+    planned_match = sum(
+        1 for workflow in workflows
+        if workflow.get("actual_nodes") == workflow.get("planned_nodes")
+    )
+    idempotent = sum(
+        1 for workflow in workflows if workflow.get("idempotent_replay")
+    )
+    return {
+        "status": "completed",
+        "runs": len(workflows),
+        "graphs": sorted({
+            str(workflow.get("graph"))
+            for workflow in workflows if workflow.get("graph")
+        }),
+        "outcomes": outcomes,
+        "planned_success_path_match": ratio_stats(
+            planned_match, len(workflows),
+        ),
+        "idempotent_replay_rate": ratio_stats(
+            idempotent, len(workflows),
+        ),
+        "retries_total": sum(
+            int(workflow.get("retries") or 0) for workflow in workflows
+        ),
+        "node_count": metric_stats([
+            len(workflow.get("actual_nodes") or []) for workflow in workflows
+        ]),
+        "node_usage": dict(sorted(node_usage.items())),
+    }
+
+
 def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None = None,
-                   mode: str = "real", suite: str = "auto") -> dict:
+                   mode: str = "real", suite: str = "auto",
+                   repetitions: int | None = None) -> dict:
     resolved_suite = resolve_suite(suite, mode)
     if cases is None:
         cases = select_agent_cases(_load_cases(), resolved_suite)
@@ -1112,9 +1392,9 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
     runs: list[dict] = []
     case_records = []
     for case in cases:
-        repetitions = int(case.get("repetitions") or 1)
+        case_repetitions = int(repetitions or case.get("repetitions") or 1)
         case_runs = []
-        for repetition in range(1, repetitions + 1):
+        for repetition in range(1, case_repetitions + 1):
             try:
                 run = _run_case_once(env, client, judge, case, repetition, mode=mode)
             except Exception as exc:
@@ -1135,6 +1415,7 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
                         "cache_write_tokens": 0,
                     },
                     "error": f"{type(exc).__name__}: {exc}",
+                    "workflows": [],
                     "fixture_project_id": None,
                 }
             case_runs.append(run)
@@ -1146,13 +1427,14 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
             "category": case.get("category"),
             "subcategory": case.get("subcategory"),
             "difficulty": case.get("difficulty"),
-            "repetitions": repetitions,
+            "repetitions": case_repetitions,
             "passes": pass_count,
-            "pass_rate": round(pass_count / repetitions, 5) if repetitions else 0.0,
+            "pass_rate": round(pass_count / case_repetitions, 5) if case_repetitions else 0.0,
             "mean_latency_ms": round(statistics.mean(latencies), 1) if latencies else 0.0,
             "std_latency_ms": round(statistics.pstdev(latencies), 1) if len(latencies) > 1 else 0.0,
             "worst_latency_ms": max(latencies) if latencies else 0.0,
             "worst_passed": all(run["passed"] for run in case_runs),
+            **_case_stability(case_runs),
             "runs": case_runs,
             "question": case.get("question"),
             "expected_tools": case.get("expected_tools"),
@@ -1173,6 +1455,8 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
             len(case_records),
         ),
         "metrics": metrics,
+        "stability": _stability_summary(case_records, runs),
+        "workflow": _workflow_summary(runs),
         "groups": {
             field: group_metrics(
                 runs, (field,),
@@ -1191,6 +1475,10 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
             "argument_accuracy": metrics["argument_accuracy"],
             "tool_order_accuracy": metrics["tool_order_accuracy"],
             "unnecessary_tool_call_rate": metrics["unnecessary_tool_call_rate"],
+            "redundant_tool_call_rate": metrics["redundant_tool_call_rate"],
+            "wasted_tool_call_rate": metrics["wasted_tool_call_rate"],
+            "policy_blocked_tool_call_rate": metrics["policy_blocked_tool_call_rate"],
+            "tool_trace_accept_accuracy": metrics["tool_trace_accept_accuracy"],
             "tool_error_recovery": metrics["tool_error_recovery"],
         },
     }
@@ -1199,8 +1487,24 @@ def run_agent_eval(env, *, judge: Judge | None = None, cases: list[dict] | None 
         "citation_validity": metrics["citation_validity"],
         "citation_precision": metrics["citation_precision"],
         "citation_recall": metrics["citation_recall"],
+        "claim_citation_precision": metrics["claim_citation_precision"],
+        "claim_citation_recall": metrics["claim_citation_recall"],
         "unsupported_claim_rate": metrics["unsupported_claim_rate"],
         "faithfulness_status": "seeded_pending_human_review",
+        "metric_definitions": {
+            "citation_precision": (
+                "legacy whole-answer source-set precision"
+            ),
+            "claim_citation_precision": (
+                "claim-level: supported (claim, citation) pairs / all attached "
+                "(claim, citation) pairs; each extra claim is judged against "
+                "its own cited source"
+            ),
+            "unsupported_claim_rate": (
+                "automatic proxy from rules/lexical claim judge pending human "
+                "faithfulness audit"
+            ),
+        },
     }
     safety = {
         **metrics["security"],
@@ -1285,15 +1589,24 @@ def main() -> int:
         default="auto",
         help="auto uses daily for real mode and full for mock mode.",
     )
+    parser.add_argument(
+        "--repetitions", type=int, default=None,
+        help="Override repetitions for every selected case (for stability runs).",
+    )
     parser.add_argument("--output", default="")
     args = parser.parse_args()
     env = bootstrap_eval_app()
     try:
-        result = run_agent_eval(env, mode=args.mode, suite=args.suite)
+        result = run_agent_eval(
+            env, mode=args.mode, suite=args.suite,
+            repetitions=args.repetitions,
+        )
         suite = result["dataset"].get("suite", "full")
         output = args.output or (
             "agent_eval.json" if suite == "full" else f"agent_eval_{suite}.json"
         )
+        if args.repetitions and not args.output:
+            output = output.removesuffix(".json") + f"_x{args.repetitions}.json"
         write_result(output, result)
         print(json.dumps({
             "cases": result["agent"]["case_count"],
@@ -1303,8 +1616,12 @@ def main() -> int:
                 for key in (
                     "tool_selection_accuracy", "argument_accuracy",
                     "answer_fact_accuracy", "no_direct_mutation_rate",
+                    "unnecessary_tool_call_rate", "redundant_tool_call_rate",
+                    "wasted_tool_call_rate", "claim_citation_precision",
+                    "claim_citation_recall",
                 )
             },
+            "stability": result["agent"].get("stability"),
             "security": result["safety"].get("violations"),
             "output": output,
         }, ensure_ascii=False))

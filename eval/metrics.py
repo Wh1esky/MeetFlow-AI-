@@ -79,6 +79,22 @@ def metric_stats(values: list[float], *, include_ci: bool = True) -> dict:
     }
 
 
+def percentile(values: list[float], q: float) -> float | None:
+    """Linear-interpolated percentile (q in [0, 1]) for small samples."""
+    clean = sorted(float(value) for value in values if value is not None)
+    if not clean:
+        return None
+    if len(clean) == 1:
+        return round(clean[0], 2)
+    position = (len(clean) - 1) * q
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return round(clean[lower], 2)
+    value = clean[lower] + (clean[upper] - clean[lower]) * (position - lower)
+    return round(value, 2)
+
+
 def group_metrics(records: list[dict], fields: tuple[str, ...], getter) -> dict:
     groups: dict[str, dict] = {}
     for record in records:

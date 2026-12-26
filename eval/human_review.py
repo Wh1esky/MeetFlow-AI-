@@ -101,6 +101,184 @@ def report(audit: str) -> dict:
     }
 
 
+def _result_index(payload: dict) -> tuple[str | None, dict]:
+    if isinstance(payload.get("agent"), dict) and "cases" in payload["agent"]:
+        return "agent", {case["id"]: case for case in payload["agent"]["cases"]}
+    if "records" in payload:
+        return "rag", {
+            record["id"]: record for record in payload["records"]
+        }
+    return None, {}
+
+
+def _model_evidence(kind: str | None, record: dict | None) -> dict:
+    if not record:
+        return {}
+    if kind == "rag":
+        generation = record.get("generation") or {}
+        claims = (generation.get("claims") or {}).get("claims") or []
+        return {
+            "answer": generation.get("answer"),
+            "citation_evaluation": generation.get("citation_evaluation"),
+            "claims": claims,
+            "judge_labels": sorted({
+                claim.get("label") for claim in claims
+                if claim.get("label")
+            }),
+        }
+    runs = record.get("runs") or []
+    run = runs[0] if runs else {}
+    citations = run.get("citations") or {}
+    claims = []
+    for turn in citations.get("per_turn") or []:
+        claims.extend((turn.get("claims") or {}).get("claims") or [])
+    return {
+        "answer": run.get("answer"),
+        "citations": citations,
+        "claims": claims,
+        "judge_labels": sorted({
+            claim.get("label") for claim in claims
+            if claim.get("label")
+        }),
+        "passed": run.get("passed"),
+        "tool_calls": (run.get("tool") or {}).get("tool_names") or [],
+    }
+
+
+def _pre_review_suggestion(claims: list[dict]) -> dict:
+    """Derive a transparent AI draft label from claim-level judge labels.
+
+    This is deliberately a pre-review aid only; it never writes human_label
+    and never changes review_status.
+    """
+    labels = [
+        claim.get("label") for claim in claims
+        if isinstance(claim, dict) and claim.get("label") in LABELS
+    ]
+    if not labels:
+        return {
+            "suggested_label": None,
+            "basis": "no_claim_level_judge_labels",
+        }
+    if "unsupported" in labels:
+        suggested = "unsupported"
+    elif "qualified" in labels:
+        suggested = "qualified"
+    else:
+        suggested = "supported"
+    return {
+        "suggested_label": suggested,
+        "basis": "claim_label_rollup",
+        "claim_labels": {
+            label: labels.count(label) for label in LABELS if label in labels
+        },
+    }
+
+
+def build_packet(audit: str, result_payload: dict | None = None) -> dict:
+    path = AUDITS[audit]
+    kind, index = _result_index(result_payload or {})
+    rows = []
+    for row in load_rows(path):
+        keys = (
+            [row.get("source_case_id"), row.get("id")]
+            if audit == "agent"
+            else [row.get("id"), row.get("source_question_id")]
+        )
+        record = next(
+            (index[key] for key in keys if key and key in index),
+            None,
+        ) if kind else None
+        evidence = _model_evidence(kind, record)
+        rows.append({
+            **row,
+            "result_kind": kind,
+            "result_found": record is not None,
+            "model": evidence,
+            "assistant_pre_review": _pre_review_suggestion(
+                evidence.get("claims") or [],
+            ),
+        })
+    return {
+        "audit": audit,
+        "generated_at": utc_stamp(),
+        "reviewed": 0,
+        "pending": len(rows),
+        "assistant_pre_review_suggestions": sum(
+            1 for row in rows
+            if (row.get("assistant_pre_review") or {}).get("suggested_label")
+        ),
+        "cases": rows,
+    }
+
+
+def render_packet_markdown(packet: dict) -> str:
+    lines = [
+        f"# Human faithfulness review packet: {packet['audit']}",
+        "",
+        f"- generated: {packet['generated_at']}",
+        f"- pending: {packet['pending']}",
+        f"- AI pre-review suggestions available: {packet.get('assistant_pre_review_suggestions', 0)}",
+        "- Fill the labels in the audit JSONL with `eval.human_review --set`;",
+        "  this packet is a reading aid and does not change labels.",
+        "- The suggested label is an AI draft derived from claim-level judge labels;",
+        "  it is not a human label and is not counted in human audit metrics.",
+        "",
+    ]
+    for row in packet["cases"]:
+        lines += [
+            f"## {row['id']}",
+            "",
+            f"Question: {row.get('question')}",
+            "",
+            "Gold claims:",
+            *[f"- {item}" for item in row.get("gold_claims") or []],
+            "",
+            "Expected answer facts:",
+            *[f"- {item}" for item in row.get("expected_answer_facts") or []],
+            "",
+            "Expected / acceptable citations:",
+            f"- expected: {row.get('expected_citations') or []}",
+            f"- acceptable: {row.get('acceptable_citations') or row.get('expected_citations') or []}",
+            "",
+            f"Model result found: {row.get('result_found')}",
+        ]
+        model = row.get("model") or {}
+        if model:
+            lines += [
+                f"Answer: {str(model.get('answer') or '')[:2000]}",
+                "",
+            ]
+            if model.get("claims"):
+                lines.append("Claim-level judge labels:")
+                for claim in model["claims"]:
+                    lines.append(
+                        f"- [{claim.get('label')}] {claim.get('claim')} "
+                        f"(coverage={claim.get('coverage')})"
+                    )
+                lines.append("")
+            if model.get("judge_labels"):
+                lines.append(f"Judge label set: {model['judge_labels']}")
+                lines.append("")
+            pre_review = row.get("assistant_pre_review") or {}
+            lines.append(
+                f"AI pre-review suggested label (not human): "
+                f"{pre_review.get('suggested_label')}"
+            )
+            lines.append(f"- basis: {pre_review.get('basis')}")
+            lines.append("")
+        lines += [
+            "Human review labels:",
+            "- [ ] supported",
+            "- [ ] qualified",
+            "- [ ] unsupported",
+            "- reviewer:",
+            "- note:",
+            "",
+        ]
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--audit", choices=sorted(AUDITS), default="rag")
@@ -111,6 +289,18 @@ def main() -> int:
     parser.add_argument("--note", default="")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--output", default="")
+    parser.add_argument(
+        "--result", default="",
+        help="Optional result JSON to pair model answers with audit seeds.",
+    )
+    parser.add_argument(
+        "--packet", default="",
+        help="Write a Markdown review packet to this path.",
+    )
+    parser.add_argument(
+        "--packet-json", default="",
+        help="Write the review packet JSON to this path.",
+    )
     args = parser.parse_args()
     path = AUDITS[args.audit]
     if args.list_pending:
@@ -122,6 +312,33 @@ def main() -> int:
         if not args.label or not args.reviewer:
             parser.error("--set requires --label and --reviewer")
         set_label(path, args.case_id, args.label, args.reviewer, args.note)
+    if args.packet or args.packet_json:
+        result_payload = (
+            json.loads(Path(args.result).read_text(encoding="utf-8"))
+            if args.result else {}
+        )
+        packet = build_packet(args.audit, result_payload)
+        if args.packet:
+            packet_path = Path(args.packet)
+            packet_path.parent.mkdir(parents=True, exist_ok=True)
+            packet_path.write_text(
+                render_packet_markdown(packet), encoding="utf-8", newline="\n",
+            )
+        if args.packet_json:
+            packet_path = Path(args.packet_json)
+            packet_path.parent.mkdir(parents=True, exist_ok=True)
+            packet_path.write_text(
+                json.dumps(packet, ensure_ascii=False, indent=2),
+                encoding="utf-8", newline="\n",
+            )
+        if not args.report and not args.case_id:
+            print(json.dumps({
+                "audit": args.audit,
+                "pending": packet["pending"],
+                "packet": args.packet or None,
+                "packet_json": args.packet_json or None,
+            }, ensure_ascii=False))
+            return 0
     if args.report or not args.case_id:
         payload = report(args.audit)
         output = args.output or f"human_review_{args.audit}.json"

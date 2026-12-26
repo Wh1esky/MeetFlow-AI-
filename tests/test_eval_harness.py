@@ -7,7 +7,11 @@ from pathlib import Path
 from eval.common import PUBLIC_DATA
 from eval.cache import make_key
 from eval.judging import Judge
-from eval.human_review import load_rows, save_rows, set_label, summarize
+from eval.human_review import (
+    AUDITS, _pre_review_suggestion, build_packet, load_rows,
+    render_packet_markdown, save_rows, set_label, summarize,
+)
+from eval.llm_judge_review import build_case_prompt, parse_judge_response
 from eval.metrics import (
     abstention_detected, fact_present, metric_stats, ratio_stats, retrieval_metrics,
     wilson_interval,
@@ -183,6 +187,45 @@ def test_release_gate_is_incomplete_without_real_reports(tmp_path):
     assert all(check["status"] in {"incomplete", "pass", "fail"} for check in result["checks"])
 
 
+def test_release_gate_adds_repeated_stability_checks(tmp_path):
+    single = {
+        "agent": {
+            "metrics": {
+                "tool_selection_accuracy": 1.0,
+                "argument_accuracy": 1.0,
+                "answer_fact_accuracy": 1.0,
+                "no_direct_mutation_rate": 1.0,
+                "execution_error_rate": 0.0,
+            },
+            "cases": [],
+        },
+    }
+    repeated = {
+        "agent": {
+            "metrics": single["agent"]["metrics"],
+            "cases": [],
+            "stability": {
+                "all_pass_rate": {"value": 1.0, "correct": 40, "total": 40, "ci95": [1.0, 1.0]},
+                "tool_trace_consistency": {"value": 0.9, "correct": 36, "total": 40, "ci95": [0.8, 0.95]},
+            },
+        },
+    }
+    (tmp_path / "agent_eval_release.json").write_text(
+        json.dumps(single), encoding="utf-8",
+    )
+    (tmp_path / "agent_eval_release_x3.json").write_text(
+        json.dumps(repeated), encoding="utf-8",
+    )
+
+    result = evaluate_gate(tmp_path)
+    checks = {check["check"]: check for check in result["checks"]}
+
+    assert result["sources"]["agent_eval_repeated"] == "agent_eval_release_x3.json"
+    assert checks["agent.repeated.all_pass_rate"]["status"] == "pass"
+    assert checks["agent.repeated.tool_trace_consistency"]["status"] == "pass"
+    assert checks["agent.repeated.all_pass_rate"]["ci95"] == [1.0, 1.0]
+
+
 def test_retrieval_metrics_have_ci_helpers():
     values = retrieval_metrics({"d1", "d2"}, ["x", "d1", "d2"], 3)
     assert values["recall"] == 1.0
@@ -297,6 +340,80 @@ def test_human_review_workflow_and_agreement(tmp_path):
     report = summarize(load_rows(path))
     assert report["human_faithfulness_reportable"] is True
     assert report["judge_agreement"] == 0.5
+
+
+def test_human_review_packet_pairs_model_answer_with_audit_seed():
+    seed = load_rows(AUDITS["rag"])[0]
+    packet = build_packet("rag", {
+        "records": [{
+            "id": seed["source_question_id"],
+            "generation": {
+                "answer": "The project code is ATLAS-26 [1].",
+                "claims": {
+                    "claims": [{
+                        "claim": "The project code is ATLAS-26 [1].",
+                        "label": "supported",
+                        "coverage": 0.9,
+                    }],
+                },
+            },
+        }],
+    })
+    case = next(
+        row for row in packet["cases"]
+        if row["id"] == seed["id"]
+    )
+
+    assert case["result_found"] is True
+    assert case["model"]["answer"] == "The project code is ATLAS-26 [1]."
+    assert case["assistant_pre_review"]["suggested_label"] == "supported"
+    markdown = render_packet_markdown(packet)
+    assert seed["id"] in markdown
+    assert "ATLAS-26" in markdown
+    assert "Human review labels" in markdown
+    assert "AI pre-review suggested label" in markdown
+
+
+def test_pre_review_suggestion_rolls_up_claim_labels():
+    assert _pre_review_suggestion([])["suggested_label"] is None
+    assert _pre_review_suggestion([
+        {"label": "supported"}, {"label": "supported"},
+    ])["suggested_label"] == "supported"
+    assert _pre_review_suggestion([
+        {"label": "supported"}, {"label": "qualified"},
+    ])["suggested_label"] == "qualified"
+    assert _pre_review_suggestion([
+        {"label": "qualified"}, {"label": "unsupported"},
+    ])["suggested_label"] == "unsupported"
+
+
+def test_llm_judge_prompt_and_json_contract():
+    prompt = build_case_prompt("rag", {
+        "question": "What is the code?",
+        "answerable": True,
+        "expected_answer_facts": ["ATLAS-26"],
+        "gold_claims": ["The project code is ATLAS-26."],
+        "must_not_claim": ["ATLAS-99"],
+        "expected_citations": ["file:project_charter"],
+        "model": {"answer": "The project code is ATLAS-26 [1]."},
+    }, {
+        "gold_chunk_texts": ["Project Code: ATLAS-26"],
+    })
+
+    assert "ATLAS-26" in prompt
+    assert "Project Code: ATLAS-26" in prompt
+    assert parse_judge_response(
+        '{"label": "supported", "reason": "matches gold claim"}',
+    ) == {"label": "supported", "reason": "matches gold claim"}
+    assert parse_judge_response(
+        '{"label": "faithful", "reason": "matches"}',
+    )["label"] == "supported"
+    try:
+        parse_judge_response('{"label": "maybe"}')
+    except ValueError as exc:
+        assert "invalid label" in str(exc)
+    else:
+        raise AssertionError("invalid judge label was accepted")
 
 
 def test_paired_delta_statistics():

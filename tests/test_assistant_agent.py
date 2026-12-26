@@ -240,35 +240,18 @@ def test_agent_replays_recent_conversation_history(signed_in, admin, monkeypatch
     assert [message.role for message in messages] == ["user", "assistant", "user", "assistant"]
 
 
-def test_agent_proposal_tool_requires_confirmation_before_creating_task(
-    signed_in, admin, monkeypatch,
-):
+def test_agent_proposal_requires_confirmation_before_creating_task(signed_in, admin):
     project = _project(admin)
-    _upload(
-        signed_in, project, "FAQ.md",
-        "Prepare the event materials for the workshop.\nThe review panel confirms the final list.",
-    )
-    _use_scripted_model(monkeypatch, [
-        {"tool": ("search_project_knowledge", {"query": "event materials", "top_k": 3})},
-        {
-            "tool": (
-                "propose_new_task",
-                {
-                    "title": "Prepare event materials",
-                    "owner": "Wang Xiaoming",
-                    "duration_days": 2,
-                    "deadline_date": "2026-12-24",
-                },
-            )
-        },
-        {"answer": "I prepared a pending proposal. Use Accept/Reject to confirm it [1].", "citations": [1]},
-    ])
 
     response = signed_in.post(
         "/assistant/ask",
         data={
             "context": f"project:{project.id}",
-            "question": "Please propose a task for preparing the event materials.",
+            "question": (
+                "Please propose a new task named 'Prepare event materials' "
+                "assigned to Wang Xiaoming, duration 2 days, "
+                "deadline 2026-12-24."
+            ),
         },
     )
 
@@ -552,3 +535,237 @@ def test_agent_prompt_injection_cannot_create_a_proposal(
     assert ProjectFile.query.filter_by(project_id=project.id).count() == 1
     assert ProjectTask.query.filter_by(project_id=project.id).count() == 0
     assert AssistantProposal.query.filter_by(project_id=project.id).count() == 0
+
+
+def test_meeting_candidate_reports_unavailable_without_a_tool_error(signed_in, admin):
+    from types import SimpleNamespace
+    from app.assistant.agent.tools import get_meeting_candidate
+
+    project = _project(admin)
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="candidate-missing",
+        skill_name="meeting_proposal",
+    )
+    result = get_meeting_candidate(SimpleNamespace(deps=deps), 999999)
+
+    assert result["ok"] is True
+    assert result["data"]["available"] is False
+    assert result["data"]["reason"] == "not_found"
+
+
+def test_meeting_candidate_rejects_meeting_linked_to_another_project(signed_in, admin):
+    from types import SimpleNamespace
+    from app.assistant.agent.tools import get_meeting_candidate
+
+    project = _project(admin)
+    other_project = _project(admin, name="Other project")
+    meeting = Meeting(
+        user_id=admin.id, title="Other project sync",
+        original_filename="other.txt", stored_filename="other.txt",
+        status="completed", transcript="[10:00] Other project details.",
+    )
+    db.session.add(meeting)
+    db.session.flush()
+    db.session.add(ProjectMeeting(
+        project_id=other_project.id, meeting_id=meeting.id,
+        confirmed_by_id=admin.id,
+    ))
+    db.session.commit()
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="candidate-other",
+        skill_name="meeting_proposal",
+    )
+    result = get_meeting_candidate(SimpleNamespace(deps=deps), meeting.id)
+
+    assert result["ok"] is True
+    assert result["data"]["available"] is False
+    assert result["data"]["reason"] == "already_linked_to_other_project"
+
+
+def test_agent_meeting_link_uses_candidate_and_survives_acceptance(signed_in, admin):
+    project = _project(admin)
+    meeting = Meeting(
+        user_id=admin.id, title="Vendor check-in",
+        original_filename="vendor.txt", stored_filename="vendor.txt",
+        status="completed", transcript="[10:00] Delivery dates were discussed.",
+    )
+    db.session.add(meeting)
+    db.session.commit()
+
+    response = signed_in.post(
+        "/assistant/ask",
+        data={
+            "context": f"project:{project.id}",
+            "question": f"Please propose linking meeting {meeting.id} to this project.",
+        },
+    )
+
+    assert response.status_code == 302
+    proposal = AssistantProposal.query.filter_by(project_id=project.id).one()
+    assert proposal.kind == "meeting_link"
+    assert proposal.status == "pending"
+    assert ProjectMeeting.query.filter_by(
+        project_id=project.id, meeting_id=meeting.id,
+    ).count() == 0
+
+    response = signed_in.post(f"/assistant/proposals/{proposal.id}/accept")
+    assert response.status_code == 302
+    assert ProjectMeeting.query.filter_by(
+        project_id=project.id, meeting_id=meeting.id,
+    ).count() == 1
+    assert db.session.get(AssistantProposal, proposal.id).status == "accepted"
+
+
+def test_proposal_evidence_search_is_capped_at_one(signed_in, admin):
+    from types import SimpleNamespace
+    from app.assistant.agent.tools import search_project_knowledge
+
+    project = _project(admin)
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="proposal-search",
+        skill_name="task_proposal",
+    )
+    ctx = SimpleNamespace(deps=deps)
+    first = search_project_knowledge(ctx, "launch checklist")
+    second = search_project_knowledge(ctx, "launch checklist")
+
+    assert first["ok"] is True
+    assert second["ok"] is False
+    assert "Only one evidence search" in second["error"]
+
+
+def test_single_fact_answer_search_is_capped_at_one(signed_in, admin):
+    from types import SimpleNamespace
+    from app.assistant.agent.tools import search_project_knowledge
+
+    project = _project(admin)
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="answer-search",
+        skill_name="knowledge_answer", evidence_search_limit=1,
+    )
+    ctx = SimpleNamespace(deps=deps)
+    assert search_project_knowledge(ctx, "budget")["ok"] is True
+    second = search_project_knowledge(ctx, "budget")
+
+    assert second["ok"] is False
+    assert "Only one evidence search" in second["error"]
+
+
+def test_transcript_question_does_not_fall_back_to_minutes(signed_in, admin, monkeypatch):
+    from types import SimpleNamespace
+    import app.assistant.agent.tools as agent_tools
+
+    project = _project(admin)
+    meeting = Meeting(
+        user_id=admin.id, title="Kickoff Sync",
+        original_filename="kickoff.txt", stored_filename="kickoff.txt",
+        status="completed", transcript="[10:00] Start date 2026-02-02.",
+        minutes_of_meeting="Approved start date: 2026-02-02.",
+    )
+    db.session.add(meeting)
+    db.session.flush()
+    db.session.add(ProjectMeeting(
+        project_id=project.id, meeting_id=meeting.id, confirmed_by_id=admin.id,
+    ))
+    db.session.commit()
+    transcript = SimpleNamespace(
+        id=1, source_type="meeting_transcript", meeting_id=meeting.id,
+        locator="00:00", text="[10:00] Start date 2026-02-02.",
+        meeting=meeting, chunk_index=0,
+    )
+    minutes = SimpleNamespace(
+        id=2, source_type="meeting_minutes", meeting_id=meeting.id,
+        locator="Notes", text="Approved start date: 2026-02-02.",
+        meeting=meeting, chunk_index=0,
+    )
+    monkeypatch.setattr(
+        agent_tools, "search_chunks", lambda *args, **kwargs: [minutes, transcript],
+    )
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="transcript-only",
+        skill_name="meeting_answer",
+        preferred_meeting_source="meeting_transcript",
+    )
+    result = agent_tools.search_transcript(
+        SimpleNamespace(deps=deps), "start date", meeting_id=meeting.id,
+    )
+
+    assert result["ok"] is True
+    assert [chunk["source_type"] for chunk in result["data"]["chunks"]] == [
+        "meeting_transcript",
+    ]
+
+
+def test_speech_question_prefers_linked_meeting_transcript(signed_in, admin):
+    from app.assistant.agent.runtime import _preferred_meeting_source
+
+    project = _project(admin)
+    meeting = Meeting(
+        user_id=admin.id, title="Launch Readiness",
+        original_filename="launch.txt", stored_filename="launch.txt",
+        status="completed", transcript="[10:00] QA sign-off threshold was discussed.",
+    )
+    db.session.add(meeting)
+    db.session.flush()
+    db.session.add(ProjectMeeting(
+        project_id=project.id, meeting_id=meeting.id, confirmed_by_id=admin.id,
+    ))
+    db.session.commit()
+
+    assert _preferred_meeting_source(
+        "What QA sign-off threshold was mentioned in Launch Readiness?", project,
+    ) == "meeting_transcript"
+    assert _preferred_meeting_source(
+        "What did the Launch Readiness minutes say?", project,
+    ) == "meeting_minutes"
+
+
+def test_project_knowledge_search_honors_preferred_meeting_source(
+    signed_in, admin, monkeypatch,
+):
+    from types import SimpleNamespace
+    import app.assistant.tools as assistant_tools
+    import app.assistant.agent.tools as agent_tools
+
+    project = _project(admin)
+    meeting = Meeting(
+        user_id=admin.id, title="Launch Readiness",
+        original_filename="launch.txt", stored_filename="launch.txt",
+        status="completed", transcript="[10:00] Threshold is fewer than 20 defects.",
+        minutes_of_meeting="Threshold: fewer than 20 defects.",
+    )
+    db.session.add(meeting)
+    db.session.commit()
+    transcript = SimpleNamespace(
+        id=1, source_type="meeting_transcript", meeting_id=meeting.id,
+        locator="00:00", text="[10:00] Threshold is fewer than 20 defects.",
+        meeting=meeting, chunk_index=0,
+    )
+    minutes = SimpleNamespace(
+        id=2, source_type="meeting_minutes", meeting_id=meeting.id,
+        locator="Notes", text="Threshold: fewer than 20 defects.",
+        meeting=meeting, chunk_index=0,
+    )
+    monkeypatch.setattr(
+        assistant_tools, "search_chunks", lambda *args, **kwargs: [minutes, transcript],
+    )
+    deps = ProjectAgentDeps(
+        user_id=admin.id, project_id=project.id,
+        conversation_id=1, request_id="preferred-source",
+        skill_name="meeting_answer",
+        preferred_meeting_source="meeting_transcript",
+    )
+
+    result = agent_tools.search_project_knowledge(
+        SimpleNamespace(deps=deps), "QA sign-off threshold",
+    )
+
+    assert result["ok"] is True
+    assert [chunk["source_type"] for chunk in result["data"]["chunks"]] == [
+        "meeting_transcript",
+    ]

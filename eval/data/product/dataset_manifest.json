@@ -1,26 +1,26 @@
 {
-  "version": "2026-12-23-v1",
+  "version": "2026-12-25-v6",
   "description": "Fixed product-domain RAG dataset for the Project Assistant.",
   "files": {
     "product_baseline.jsonl": {
-      "sha256": "ab25bce85a5bdf166840ba1170d9c1b2f1335805fcef965e72df87e3696a64bd",
+      "sha256": "77d913244ec092e1e1ad6823b33b6ae674f2e3a27ad57ca40df89897ac840432",
       "count": 243,
-      "bytes": 160774
+      "bytes": 206550
     },
     "product_derived.jsonl": {
-      "sha256": "8850630e9d0948311818750ffce5bcc19d5c2c58b0ef0340a2bb7fbe0520abe1",
+      "sha256": "8985739b3f6193b478353ed8d9f4928490d00b711f612d0e17604ad1d9121d97",
       "count": 60,
-      "bytes": 45279
+      "bytes": 63418
     },
     "product_wording_holdout.jsonl": {
-      "sha256": "6089520f8a57e5ade448c7fc673d9ca1750b778e051793c5e291f93d41587aee",
+      "sha256": "a7b5dfba7eedd620fdff96080a06032617157c49dcc10f3c0b1f77ffaad1d657",
       "count": 40,
-      "bytes": 27132
+      "bytes": 34171
     },
     "faithfulness_audit.jsonl": {
-      "sha256": "94a87608c6aeaf87d8a900a09a52e3d1dab4b16f7e8edec528f7dfc8a72f52c2",
+      "sha256": "c55312cf1b3cddde762dce64e4952f58f06396a447d0604d2850536999889ef4",
       "count": 30,
-      "bytes": 25650
+      "bytes": 31078
     }
   },
   "counts": {

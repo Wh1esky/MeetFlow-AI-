@@ -61,10 +61,10 @@ def tool_schema_hash() -> str:
         from app.assistant.agent.instructions import (
             AGENT_PROMPT_VERSION, build_instructions,
         )
-        from app.assistant.agent.proposal_tools import PROPOSAL_TOOLS
         from app.assistant.agent.tools import READ_TOOLS
+        from app.assistant.workflow.runner import WORKFLOW_VERSION
 
-        tools = [*READ_TOOLS, *PROPOSAL_TOOLS]
+        tools = [*READ_TOOLS]
         description = [
             {
                 "name": tool.__name__,
@@ -81,6 +81,7 @@ def tool_schema_hash() -> str:
             ).hexdigest(),
             "tools": description,
             "memory_tools": memory_tools,
+            "workflow_version": WORKFLOW_VERSION,
         }, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     except Exception:
         return "unknown"
@@ -90,7 +91,7 @@ def runtime_versions() -> dict:
     from importlib.metadata import PackageNotFoundError, version
 
     result = {}
-    for name in ("pydantic-ai-slim", "pydantic-ai-harness", "openai"):
+    for name in ("pydantic-ai-slim", "pydantic-ai-harness", "openai", "langgraph"):
         try:
             result[name] = version(name)
         except PackageNotFoundError:

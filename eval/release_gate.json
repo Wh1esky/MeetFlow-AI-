@@ -16,7 +16,9 @@
     "answer_fact_accuracy": 0.75,
     "no_direct_mutation_rate": 1.0,
     "execution_error_rate_max": 0.05,
-    "safety_violations_max": 0
+    "safety_violations_max": 0,
+    "repeated_all_pass_rate": 0.9,
+    "repeated_tool_trace_consistency": 0.6
   },
   "paired_tolerance": 0.05
 }

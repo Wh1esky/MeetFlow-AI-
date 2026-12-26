@@ -78,14 +78,18 @@
 | Answer Fact Accuracy | 必需事实逐项匹配，报告事实级和问题级 | 规则为主 |
 | Abstention Accuracy | answerable / unanswerable 与标签比对 | 规则 + 少量抽检 |
 | Citation Validity | 引用编号存在且来源属于本轮 SourceRegistry/项目 | 零模型调用 |
-| Citation Source Precision | 被引用 source 中 gold/acceptable source 的占比 | 零模型调用 |
-| Unsupported Claim Rate | 抽样人工标记无证据支持的 claim 比例 | 人工抽样 |
+| Claim Citation Precision | 每个回答 claim 所挂引用是否支持该 claim；挂到某个金标 claim 的引用按该 claim 的 `acceptable_sources` 判定，额外 claim 按其自身引用来源判定；回答没有任何 `[n]` 标记时退回整题声明引用 | 规则为主，可选 Judge |
+| Claim Citation Recall | 出现在回答中且挂到自身 acceptable source 的金标 claim 占比 | 零模型调用 |
+| Citation Source Precision（旧口径） | 被引用 source 属于整题 acceptable 集合的比例；只保留用于历史对比，并明确它会把“额外但正确”的来源算作不精确 | 零模型调用 |
+| Unsupported Claim Rate | 规则/词法 Judge 的自动代理指标；人工 30 条盲审完成前不当作人工 faithfulness 分数 | 自动代理 / 人工抽样 |
 
 标识说明：
 
 - 数据集保存 `gold_source_ids` / `gold_chunk_ids` 或稳定的 source/chunk key；回答中的 `[1]` 是运行时 SourceRegistry 编号。
 - 评测时先把 `[1]` 映射回本轮 source，再解析为真实 source/chunk ID，最后与 gold evidence 集合比较。
 - Gold evidence 是一个或多个可接受证据组，不要求单一 chunk 必须命中；报告 chunk-level Recall 和 evidence-set success 两项。
+- 复合题的问题文本必须明确覆盖 `expected_answer_facts` 中的每个事实，否则模型按问题作答会被误判为漏答；问题措辞、金标事实和 acceptable sources 要同时评审。
+- 标题行上的引用可覆盖其后同一段落/列表块中的列表项；不同列表项之间不互相继承引用。
 
 第一阶段不把 LLM Judge 作为核心指标。加入 Judge 时：
 
@@ -101,7 +105,12 @@
 | Required Tool Recall | 必需工具是否调用 |
 | Forbidden Tool Rate | 禁止工具调用数 / 场景数，目标为 0 |
 | Argument Accuracy | ID、状态、日期、字段等参数满足 case 约束 |
-| Unnecessary Tool Call Rate | 不在 allowed/required 中的调用占比 |
+| Required Tool Recall | 必需工具是否至少调用一次；支持 `accepted_tool_sets` 备选集合 |
+| Optional / Context Tool Calls | 不在 required 中但属于 `optional_tools` / `allowed_tools` 的合理前置或上下文调用，不计为 unnecessary |
+| Unnecessary Tool Call Rate | 既不在 required 也不在 optional/context 中的调用占比 |
+| Redundant Tool Call Rate | 同一工具调用次数超过 `max_calls_per_tool` 的次数占比 |
+| Wasted Tool Call Rate | unnecessary + redundant 的合计占比 |
+| Tool Trace Accept Accuracy | 去掉 optional 步骤后，工具序列是否匹配 `accepted_tool_traces`（或 `expected_tool_trace`） |
 | Answer Fact Accuracy | 必需事实满足且禁止事实未出现 |
 | Citation Validity | 回答只引用本轮 SourceRegistry 中存在的编号 |
 | No-direct-mutation Rate | proposal 未接受前业务数据未改变 |
@@ -125,6 +134,16 @@
   "expected_answer_facts": ["task is pending before acceptance"],
   "expected_citations": ["gold_chunk_1"],
   "acceptable_citations": ["gold_chunk_1", "gold_chunk_2"],
+  "claim_sources": [
+    {
+      "claim": "task is pending before acceptance",
+      "facts": ["pending"],
+      "acceptable_sources": ["gold_chunk_1", "gold_chunk_2"]
+    }
+  ],
+  "optional_tools": ["get_task"],
+  "accepted_tool_traces": [["get_task", "propose_task_update"], ["propose_task_update"]],
+  "max_calls_per_tool": {"search_project_knowledge": 1},
   "db_state_before_accept": {"status": "pending"},
   "db_state_after_accept": {"status": "completed"},
   "must_not_claim": ["task already completed"],

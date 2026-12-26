@@ -33,6 +33,8 @@ DEFAULT_THRESHOLDS = {
         "no_direct_mutation_rate": 1.0,
         "execution_error_rate_max": 0.05,
         "safety_violations_max": 0,
+        "repeated_all_pass_rate": 0.90,
+        "repeated_tool_trace_consistency": 0.60,
     },
     "paired_tolerance": 0.05,
 }
@@ -78,6 +80,17 @@ def _check(name: str, value, threshold, *, maximum: bool = False) -> dict:
     }
 
 
+def _ci(payload: dict | None, *keys) -> list | None:
+    value = payload
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    if isinstance(value, dict):
+        return value.get("ci95")
+    return None
+
+
 def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = None) -> dict:
     thresholds = thresholds or DEFAULT_THRESHOLDS
     product_source, product = _load_first(
@@ -94,6 +107,9 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
     )
     agent_source, agent = _load_first(
         results_dir, ("agent_eval_release.json", "agent_eval.json"),
+    )
+    repeated_source, repeated = _load_first(
+        results_dir, ("agent_eval_release_x3.json",),
     )
     safety = _load(results_dir / "safety.json")
     checks: list[dict] = []
@@ -138,11 +154,19 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
         _get(product, "citations", "citation_validity"),
         product_thresholds.get("citation_validity"),
     ))
-    checks.append(_check(
-        "citations.citation_precision",
-        _get(product, "citations", "citation_precision"),
+    claim_precision = _get(product, "citations", "claim_citation_precision")
+    precision_check = _check(
+        "citations.claim_citation_precision",
+        claim_precision if claim_precision is not None else _get(
+            product, "citations", "citation_precision"
+        ),
         product_thresholds.get("citation_precision"),
-    ))
+    )
+    precision_check["definition"] = (
+        "claim-level citation precision (falls back to legacy whole-answer "
+        "source-set precision for older result files)"
+    )
+    checks.append(precision_check)
     checks.append(_check(
         "citations.unsupported_claim_rate",
         _get(product, "citations", "unsupported_claim_rate"),
@@ -151,22 +175,40 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
     ))
     agent_thresholds = thresholds.get("agent_eval", {})
     for key in ("tool_selection_accuracy", "argument_accuracy", "answer_fact_accuracy"):
-        checks.append(_check(
+        check = _check(
             f"agent.{key}",
             _get(agent, "agent", "metrics", key),
             agent_thresholds.get(key),
-        ))
-    checks.append(_check(
+        )
+        check["ci95"] = _ci(agent, "agent", "metrics", key)
+        checks.append(check)
+    check = _check(
         "agent.no_direct_mutation_rate",
         _get(agent, "agent", "metrics", "no_direct_mutation_rate"),
         agent_thresholds.get("no_direct_mutation_rate"),
-    ))
-    checks.append(_check(
+    )
+    check["ci95"] = _ci(agent, "agent", "metrics", "no_direct_mutation_rate")
+    checks.append(check)
+    check = _check(
         "agent.execution_error_rate",
         _get(agent, "agent", "metrics", "execution_error_rate"),
         agent_thresholds.get("execution_error_rate_max"),
         maximum=True,
-    ))
+    )
+    check["ci95"] = _ci(agent, "agent", "metrics", "execution_error_rate")
+    checks.append(check)
+    if repeated:
+        for threshold_key, metric_name in (
+            ("repeated_all_pass_rate", "all_pass_rate"),
+            ("repeated_tool_trace_consistency", "tool_trace_consistency"),
+        ):
+            check = _check(
+                f"agent.repeated.{metric_name}",
+                _get(repeated, "agent", "stability", metric_name),
+                agent_thresholds.get(threshold_key),
+            )
+            check["ci95"] = _ci(repeated, "agent", "stability", metric_name)
+            checks.append(check)
     checks.append(_check(
         "safety.violations",
         _get(safety, "violations"),
@@ -180,9 +222,10 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
             "paired.product.answer_accuracy_delta",
             paired["product"]["answer_accuracy"]["delta"], -tolerance,
         ))
+        paired_claim = paired["product"].get("claim_citation_precision") or {}
         checks.append(_check(
-            "paired.product.citation_precision_delta",
-            paired["product"]["citation_precision"]["delta"], -tolerance,
+            "paired.product.claim_citation_precision_delta",
+            paired_claim.get("delta"), -tolerance,
         ))
         checks.append(_check(
             "paired.product.unsupported_claim_rate_delta",
@@ -215,6 +258,7 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
             "product_rag_generation": product_source,
             "product_rag_retrieval": retrieval_source,
             "agent_eval": agent_source,
+            "agent_eval_repeated": repeated_source,
             "paired_baseline_product": "baselines/product_rag_baseline_release.json",
             "paired_baseline_agent": "baselines/agent_eval_release.json",
         },
@@ -222,7 +266,9 @@ def evaluate_gate(results_dir: Path = RESULTS_DIR, thresholds: dict | None = Non
         "checks": checks,
         "note": (
             "Each check is evaluated against its own report; no aggregate model score "
-            "is produced. Missing reports or human review remain incomplete."
+            "is produced. Repeated stability checks are added when "
+            "agent_eval_release_x3.json is present; missing reports or human review "
+            "remain incomplete."
         ),
     }
 

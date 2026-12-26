@@ -1,6 +1,6 @@
 from app.assistant.agent.evidence import prune_answer_citations, verify_claim_citations
 from app.assistant.agent.intent_schema import classify_intent
-from app.assistant.agent.memory import memory_requested
+from app.assistant.agent.memory import memory_read_needed, memory_requested
 from app.assistant.agent.memory_layers import WorkingMemory
 
 
@@ -8,6 +8,16 @@ def test_memory_tools_are_only_enabled_for_explicit_memory_requests():
     assert memory_requested("Please remember that I prefer weekly updates.")
     assert memory_requested("请忘记这个偏好。")
     assert not memory_requested("What is the current project status?")
+
+
+def test_new_remember_request_does_not_need_memory_read_tools():
+    assert not memory_read_needed(
+        "Please remember that the steering committee meets every second Thursday at 10am."
+    )
+    assert not memory_read_needed("记住：这个项目采用两周迭代。")
+    assert memory_read_needed("What do you remember about the sprint length?")
+    assert memory_read_needed("Please update the existing memory entry about the sponsor.")
+    assert memory_read_needed("请忘记之前的偏好。")
 
 
 def test_working_memory_is_run_scoped_and_contains_no_persistent_content():

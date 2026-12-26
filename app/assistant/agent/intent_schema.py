@@ -26,8 +26,10 @@ _MEETING_MARKERS = (
     "meeting", "会议", "transcript", "minutes", "纪要", "转写", "sync",
 )
 _SCHEDULE_MARKERS = (
-    "schedule", "timeline", "slip", "what if", "takes", "duration", "deadline",
-    "排期", "进度", "延期", "日程", "工期", "截止日期",
+    "what if", "timeline", "slip", "takes", "current schedule",
+    "show the schedule", "show schedule", "project schedule",
+    "schedule and", "deadline risk", "deadline risks",
+    "排期", "进度", "延期", "日程", "工期",
 )
 _PROPOSAL_MARKERS = (
     "create", "add", "update", "change", "propose", "创建", "新增",
@@ -36,6 +38,9 @@ _PROPOSAL_MARKERS = (
 _LINK_PROPOSAL_MARKERS = ("link the meeting", "link meeting", "please link", "关联会议")
 _MEMORY_MARKERS = ("remember", "forget", "memory", "记住", "记忆", "偏好", "忘记")
 _FILE_MARKERS = ("file", "文件", "indexing status", "索引状态", "上传")
+_CHANGE_SET_MARKERS = ("change set", "change sets", "变更集", "变更记录")
+_CANDIDATE_MARKERS = ("candidate", "candidates", "行动项候选", "候选行动项")
+_COUNT_MARKERS = ("how many", "number of", "count", "多少", "数量")
 
 
 class Intent(BaseModel):
@@ -79,6 +84,30 @@ def classify_intent(question: str) -> Intent:
         domain, action = "project", "summarize"
         tools = ["get_project_summary"]
         slots = []
+    elif has_task and has_meeting and _contains_any(text, _COUNT_MARKERS):
+        domain, action = "project", "summarize"
+        tools = ["get_project_summary"]
+        slots = []
+    elif _contains_any(text, _CHANGE_SET_MARKERS):
+        domain, action = "knowledge", "answer"
+        tools = ["list_change_sets"]
+        slots = []
+    elif _contains_any(text, _CANDIDATE_MARKERS):
+        domain, action = "knowledge", "answer"
+        tools = ["list_candidates"]
+        slots = []
+    elif is_proposal and has_task:
+        # An explicit write request wins over schedule/file keywords in the
+        # same sentence ("propose changing the deadline", "duration 1 day").
+        domain, action = "task", "propose"
+        # Proposal write tools are owned by the LangGraph workflow, not by the
+        # PydanticAI tool surface.
+        tools = ["search_project_knowledge"]
+        slots = ["task_title_or_task_id"]
+    elif is_proposal and has_meeting:
+        domain, action = "meeting", "propose"
+        tools = ["get_meeting_candidate"]
+        slots = ["meeting_id_or_meeting_reference"]
     elif _contains_any(text, _SCHEDULE_MARKERS):
         domain, action = "schedule", "simulate"
         tools = ["get_schedule", "dry_run_schedule"]
@@ -87,21 +116,13 @@ def classify_intent(question: str) -> Intent:
         domain, action = "knowledge", "answer"
         tools = ["list_project_files", "get_project_file", "search_project_knowledge"]
         slots = ["file_id_or_file_name"]
-    elif is_proposal and has_task:
-        domain, action = "task", "propose"
-        tools = ["search_project_knowledge", "get_task", "propose_new_task", "propose_task_update"]
-        slots = ["task_title_or_task_id"]
-    elif is_proposal and has_meeting:
-        domain, action = "meeting", "propose"
-        tools = ["search_project_knowledge", "get_meeting", "propose_meeting_link"]
-        slots = ["meeting_id_or_meeting_reference"]
     elif has_task:
         domain, action = "task", "answer"
         tools = ["list_tasks", "get_task"]
         slots = []
     elif has_meeting:
         domain, action = "meeting", "answer"
-        if _contains_any(text, ("transcript", "minutes", "纪要", "转写")):
+        if _contains_any(text, ("transcript", "minutes", "notes", "纪要", "转写")):
             tools = ["search_transcript"]
         else:
             tools = ["list_meetings", "get_meeting", "search_transcript", "search_project_knowledge"]

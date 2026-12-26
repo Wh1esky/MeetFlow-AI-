@@ -45,16 +45,17 @@ SKILLS: tuple[SkillManifest, ...] = (
         actions=("simulate",), allowed_tools=("get_schedule", "dry_run_schedule"), max_tool_calls=4,
     ),
     SkillManifest(
-        name="task_proposal", description="Create a pending task proposal", domains=("task",),
+        name="task_proposal", description="Graph-owned pending task proposal", domains=("task",),
         actions=("propose",),
-        allowed_tools=("search_project_knowledge", "get_task", "propose_new_task", "propose_task_update"),
-        max_tool_calls=4, requires_approval=True,
+        # Proposal write tools live in the LangGraph workflow, not PydanticAI.
+        allowed_tools=("search_project_knowledge",),
+        max_tool_calls=3, requires_approval=True,
     ),
     SkillManifest(
-        name="meeting_proposal", description="Create a pending meeting link proposal", domains=("meeting",),
+        name="meeting_proposal", description="Graph-owned pending meeting link proposal", domains=("meeting",),
         actions=("propose",),
-        allowed_tools=("search_project_knowledge", "get_meeting", "propose_meeting_link"),
-        max_tool_calls=4, requires_approval=True,
+        allowed_tools=("get_meeting_candidate",),
+        max_tool_calls=3, requires_approval=True,
     ),
     SkillManifest(
         name="memory_management", description="Read or change explicit long-term memory", domains=("memory",),

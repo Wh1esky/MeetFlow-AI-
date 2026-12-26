@@ -1294,7 +1294,7 @@ def unlink_meeting(project_id, meeting_id):
 @action_bp.route("/task/<int:task_id>")
 @login_required
 def task_page(task_id):
-    task = ProjectTask.query.get_or_404(task_id)
+    task = db.get_or_404(ProjectTask, task_id)
     project = _project(task.project_id)
     dependencies = [item for item in project.tasks if item.id != task.id]
     return render_template(
@@ -1305,7 +1305,7 @@ def task_page(task_id):
 @action_bp.route("/task/<int:task_id>/update", methods=["POST"])
 @login_required
 def update_task(task_id):
-    task = ProjectTask.query.get_or_404(task_id)
+    task = db.get_or_404(ProjectTask, task_id)
     project = _project(task.project_id)
     if "status" in request.form:
         status = request.form.get("status", "").strip()
@@ -1342,7 +1342,7 @@ def update_task(task_id):
 @action_bp.route("/task/<int:task_id>/edit", methods=["POST"])
 @login_required
 def edit_task(task_id):
-    task = ProjectTask.query.get_or_404(task_id)
+    task = db.get_or_404(ProjectTask, task_id)
     project = _project(task.project_id)
     try:
         title = request.form.get("title", "").strip()[:240]
@@ -1405,7 +1405,7 @@ def edit_task(task_id):
 @action_bp.route("/task/<int:task_id>/delete", methods=["POST"])
 @login_required
 def delete_task(task_id):
-    task = ProjectTask.query.get_or_404(task_id)
+    task = db.get_or_404(ProjectTask, task_id)
     project = _project(task.project_id)
     dependents = (
         ProjectTask.query
@@ -1448,7 +1448,7 @@ def delete_task(task_id):
 @action_bp.route("/task/<int:task_id>/shift", methods=["POST"])
 @login_required
 def shift_task(task_id):
-    task = ProjectTask.query.get_or_404(task_id)
+    task = db.get_or_404(ProjectTask, task_id)
     project = _project(task.project_id)
     if task.status in {"completed", "cancelled"}:
         return jsonify({"ok": False, "message": "Completed or cancelled tasks cannot be moved."}), 400

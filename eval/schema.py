@@ -24,6 +24,7 @@ def run_meta(env, *, mode: str, repetitions: int = 1,
         "model": metadata.get("llm_model", ""),
         "temperature": metadata.get("llm_temperature", ""),
         "prompt_version": metadata.get("assistant_prompt_version", ""),
+        "assistant_orchestrator": metadata.get("assistant_orchestrator", "hybrid"),
         "embedding_enabled": metadata.get("embedding_enabled", "false"),
         "embedding_model": metadata.get("embedding_model", ""),
         "retrieval_config": {

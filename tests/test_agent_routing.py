@@ -1,23 +1,22 @@
-from types import SimpleNamespace
-
-from app.assistant.agent.router import route_tool_names
 from app.assistant.agent.runtime import _answer_citation_indexes
 from app.assistant.agent.instructions import build_instructions
 from app.assistant.agent.intent_schema import classify_intent
 from app.assistant.agent.policy import build_tool_policy
-from app.assistant.agent.proposal_tools import _has_meeting_evidence
 from app.assistant.agent.skills import skill_for_intent
 from app.assistant.agent.deps import ProjectAgentDeps
+from app.assistant.agent.planning import PlanStep
 
 
 def test_project_status_overview_routes_to_summary_only():
-    assert route_tool_names("Give me a status overview of the Atlas Migration project.") == (
+    intent = classify_intent("Give me a status overview of the Atlas Migration project.")
+    assert build_tool_policy(intent).allowed_tools == (
         "get_project_summary",
     )
 
 
 def test_project_fact_question_routes_to_knowledge_search_only():
-    assert route_tool_names("When is the project start date?") == (
+    intent = classify_intent("When is the project start date?")
+    assert build_tool_policy(intent).allowed_tools == (
         "search_project_knowledge",
     )
 
@@ -44,12 +43,40 @@ def test_agent_instructions_require_claim_level_citations():
 def test_agent_instructions_include_selected_skill_boundary():
     instructions = build_instructions(
         type("Project", (), {"name": "Atlas", "id": 1})(),
-        skill_name="task_proposal",
-        requires_approval=True,
+        skill_name="knowledge_answer",
     )
 
-    assert "Active skill: task_proposal" in instructions
-    assert "User approval is required" in instructions
+    assert "Active skill: knowledge_answer" in instructions
+    assert "This runtime is read-only" in instructions
+
+
+def test_proposal_instructions_do_not_expose_pydanticai_write_tools():
+    plan = type("Plan", (), {"steps": [
+        PlanStep(
+            step_id="evidence", goal="evidence", tool="search_project_knowledge",
+            optional=True,
+        ),
+    ]})()
+    instructions = build_instructions(
+        type("Project", (), {"name": "Atlas", "id": 1})(),
+        skill_name="task_proposal",
+        plan=plan,
+    )
+
+    assert "evidence:search_project_knowledge (optional)" in instructions
+    assert "propose_new_task" not in instructions
+    assert "propose_*" not in instructions
+    assert "separate proposal workflow" in instructions
+
+
+def test_meeting_proposal_instructions_are_graph_owned():
+    instructions = build_instructions(
+        type("Project", (), {"name": "Atlas", "id": 1})(),
+        skill_name="meeting_proposal",
+    )
+
+    assert "propose_meeting_link" not in instructions
+    assert "separate proposal workflow" in instructions
 
 
 def test_transcript_instructions_require_transcript_source_citation():
@@ -60,18 +87,6 @@ def test_transcript_instructions_require_transcript_source_citation():
     )
 
     assert "Use `search_transcript`" in instructions
-
-
-def test_meeting_link_requires_evidence_for_the_same_meeting():
-    deps = ProjectAgentDeps(user_id=1, project_id=2, conversation_id=3, request_id="test")
-    unrelated = deps.sources.register({
-        "ref": "chunk:file-1", "target": {"type": "chunk", "meeting_id": 99},
-    })
-    assert unrelated is not None
-
-    ctx = SimpleNamespace(deps=deps)
-    assert not _has_meeting_evidence(ctx, 100, ["chunk:file-1"])
-    assert _has_meeting_evidence(ctx, 99, ["chunk:file-1"])
 
 
 def test_intent_classification_produces_a_project_status_skill_and_policy():
@@ -115,6 +130,24 @@ def test_schedule_what_if_queries_expose_simulation_tools():
     assert "dry_run_schedule" in build_tool_policy(intent).allowed_tools
 
 
+def test_documentation_question_about_committee_schedule_is_knowledge():
+    question = (
+        "What does the project documentation say about the steering "
+        "committee schedule?"
+    )
+    intent = classify_intent(question)
+
+    assert intent.domain == "knowledge"
+    assert build_tool_policy(intent).allowed_tools == ("search_project_knowledge",)
+
+
+def test_explicit_task_what_if_exposes_only_direct_dry_run():
+    question = "What if the task 12 takes 5 days instead of 2?"
+    intent = classify_intent(question)
+
+    assert build_tool_policy(intent, question).allowed_tools == ("dry_run_schedule",)
+
+
 def test_meeting_list_question_is_not_a_write_proposal():
     intent = classify_intent("Which meetings are linked to this project?")
 
@@ -122,6 +155,32 @@ def test_meeting_list_question_is_not_a_write_proposal():
     assert intent.action == "answer"
     assert "list_meetings" in build_tool_policy(intent).allowed_tools
     assert "propose_meeting_link" not in build_tool_policy(intent).allowed_tools
+
+
+def test_meeting_link_proposal_exposes_candidate_lookup():
+    intent = classify_intent("Please propose linking meeting 12 to this project.")
+    policy = build_tool_policy(intent)
+
+    assert "get_meeting_candidate" in policy.allowed_tools
+    assert "propose_meeting_link" not in policy.allowed_tools
+
+
+def test_change_sets_and_candidates_route_to_their_list_tools():
+    change_intent = classify_intent("List change sets for this project.")
+    candidate_intent = classify_intent(
+        "Show action-item candidates from linked meetings."
+    )
+
+    assert build_tool_policy(change_intent).allowed_tools == ("list_change_sets",)
+    assert build_tool_policy(candidate_intent).allowed_tools == ("list_candidates",)
+
+
+def test_task_and_linked_meeting_count_routes_to_project_summary():
+    intent = classify_intent(
+        "How many tasks and linked meetings does the project have?"
+    )
+
+    assert build_tool_policy(intent).allowed_tools == ("get_project_summary",)
 
 
 def test_file_status_queries_expose_file_tools():
@@ -139,13 +198,14 @@ def test_explicit_memory_request_uses_memory_skill():
     assert "write_memory" in build_tool_policy(intent).allowed_tools
 
 
-def test_proposal_intent_requires_approval_and_exposes_only_task_tools():
+def test_proposal_intent_requires_approval_without_write_tools():
     intent = classify_intent("Create a task to publish the support runbook.")
     policy = build_tool_policy(intent)
 
     assert intent.action == "propose"
     assert intent.needs_approval is True
-    assert "propose_new_task" in policy.allowed_tools
+    assert "propose_new_task" not in policy.allowed_tools
+    assert "propose_task_update" not in policy.allowed_tools
     assert "delete_task" in policy.forbidden_tools
     assert policy.max_tool_calls <= 4
 

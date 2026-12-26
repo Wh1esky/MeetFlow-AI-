@@ -29,19 +29,26 @@ suite now follows the measurement plan:
     RAG-grounded answers, product actions, security and conversation robustness.
 - Every RAG question carries `gold_sources`, `gold_chunks`, `gold_claims`,
   `expected_answer_facts`, `expected_citations`, `acceptable_citations`,
+  `claim_sources` (per-claim `facts` and `acceptable_sources`),
   `evidence_type`, `query_type`, `difficulty` and `label`. Source keys are
   resolved to real SQLite source/chunk IDs at run time. Task/unanswerable
   questions are excluded from retrieval denominators by `evidence_type` instead
   of being treated as retrieval misses.
 - RAG reports retrieval, generation, citations, groups, failures, 95% confidence
-  intervals and per-question records separately. Citation Precision/Recall and
-  Unsupported Claim Rate replace the old citation-presence-only metric.
-- The rule/numeric checker, independent LLM judge (`EVAL_JUDGE_*` variables) and
+  intervals and per-question records separately. Citation reporting keeps the
+  legacy whole-answer `citation_precision`/`citation_recall` and adds
+  claim-level `claim_citation_precision`/`claim_citation_recall`; Unsupported
+  Claim Rate is an automatic proxy, not a human faithfulness score.
+- The rule/numeric checker, optional independent LLM judge (`EVAL_JUDGE_*` variables; opt-in via `EVAL_JUDGE_ENABLED=1` for general Agent/RAG eval) and
   human review are separate layers. Unreviewed faithfulness is labelled
   `seeded_pending_human_review`; it is not reported as a human score.
 - Agent cases check tool selection, arguments, order, unnecessary calls, tool
   errors, answer facts, citations, proposals, direct-mutation safety and final
-  SQLite state. Key stability cases run three times and report mean/std/worst.
+  SQLite state. Case annotations distinguish required tools, legitimate
+  `optional_tools` prerequisites, `accepted_tool_traces` and per-tool call caps
+  (`max_calls_per_tool`); the report separates `unnecessary_tool_call_rate`,
+  `redundant_tool_call_rate` and `wasted_tool_call_rate`. Key stability cases
+  run three times and report mean/std/worst.
 - Retrieval now uses FTS5 (term frequency preserved), optional dense embeddings,
   RRF fusion, reranking (cross-encoder endpoint or lexical fallback), per-source
   limits and query-aware neighbouring-chunk expansion.
@@ -53,9 +60,10 @@ suite now follows the measurement plan:
   Agent also supports `--suite core` (fixed 12 cases) and `--suite extended`
   (fixed 4 cases); the daily suite is their union. `auto` uses full offline
   suites and daily paid-model suites.
-- `acceptable_citations` feed Citation Source Precision while the required
-  `expected_citations` feed Citation Recall; Citation Validity checks that
-  cited indexes belong to the current SourceRegistry/project.
+- `claim_sources[*].acceptable_sources` feed claim-level Citation Precision and
+  Recall; `acceptable_citations` on a row remains the union used by the legacy
+  whole-answer metric. Citation Validity checks that cited indexes belong to the
+  current SourceRegistry/project.
 - Real RAG generation is cached under `eval/results/cache/`; the cache key covers
   model, prompt, fixture, tool schema, runtime versions and retrieved chunk
   context. State-changing Agent cases are never cached. Set
@@ -70,8 +78,23 @@ suite now follows the measurement plan:
 - Human review workflow:
   `python -m eval.human_review --audit rag --list-pending`,
   `--set <case_id> --label supported|qualified|unsupported --reviewer <name>`,
-  and `--report`. The report stays non-reportable until every seeded case is
-  reviewed; agreement with judge labels is computed only when both labels exist.
+  and `--report`. Add `--result <result.json> --packet <file.md>
+  --packet-json <file.json>` to pair model answers with the audit seeds for a
+  reviewer; labels are still written only through `--set`. The report stays
+  non-reportable until every seeded case is reviewed; agreement with judge
+  labels is computed only when both labels exist. Packets now include an
+  `assistant_pre_review` suggested label derived from claim-level judge labels;
+  it is an AI pre-review draft only, never a `human_label`, and is excluded
+  from human audit metrics.
+- LLM-as-judge confirmation:
+  `python -m eval.llm_judge_review --audit all`
+  writes `results/llm_judge_review.json` (plus per-audit files) with
+  `llm_judge_label` and `llm_judge_reason`. It never writes `human_label` or
+  changes `review_status`. It requires explicitly configured `EVAL_JUDGE_*`
+  variables and never silently falls back to the candidate generation model;
+  the local `.env` is configured for `MiniMax-M2.7` at
+  `https://api.minimaxi.com/v1`; the API key stays only in the git-ignored
+  `.env`.
 - Wording holdout governance: `python -m eval.holdout verify|lock|unseal`.
   The holdout file is locked; RAG generation/evaluation calls are refused while
   it is locked. Unseal only after the candidate version is frozen, with a reason
@@ -88,37 +111,217 @@ suite now follows the measurement plan:
   prompt and no Agent tools are available, so it is not mislabeled as
   end-to-end Agent evaluation.
 
-### Current product-domain results
+### Current product-domain results (2026-12-26)
 
-The full product retrieval-only baseline was run on 2026-12-23 (no generation):
+The full product retrieval-only baseline was run on 2026-12-25 (no generation,
+dataset `2026-12-25-v6`):
 
 | Dataset | Questions | Retrieval-evaluated | Source Recall@5 | Source MRR@10 | Source nDCG@10 |
 |---|---:|---:|---:|---:|---:|
-| baseline | 243 | 193 | 0.850 | 0.696 | 0.745 |
-| derived | 60 | 60 | 0.950 | 0.718 | 0.774 |
-| wording_holdout | 40 | 40 | 0.800 | 0.611 | 0.680 |
+| baseline | 243 | 193 | 0.973 | 0.843 | 0.881 |
+| derived | 60 | 60 | 0.986 | 0.860 | 0.892 |
+| wording_holdout | 40 | 40 | 0.875 | 0.704 | 0.753 |
 
 The remaining baseline questions are task/unanswerable cases without knowledge
 chunks and are excluded from retrieval metrics, not silently treated as hits.
 The low-cost release suite (40 product RAG questions and 40 Agent scenarios) ran
-on 2026-12-23 with `deepseek-flash`:
+on 2026-12-26 with `deepseek-flash`, prompt `pydantic-agent-v7`, dataset v6,
+Agent orchestrator `hybrid`:
 
-- Product RAG baseline: 40/40 answered; answer accuracy
-  100% after the abstention-rule fix; abstention accuracy 100% (2/2); Citation
-  Validity 1.0; Citation Precision 0.616; Citation Recall 1.0; Unsupported Claim
-  Rate 12.12%. Usage: 109 requests, 527,516 input tokens, 21,257 output tokens,
-  548,773 total tokens, 416,865 cache-read tokens; mean latency 3.38 s.
-- Agent release suite: 40/40 cases passed; tool-selection accuracy 100%,
-  argument accuracy 100%, answer-fact accuracy 100%, no-direct-mutation 100%,
-  security violations 0; Citation Validity 1.0, Citation Precision 0.508,
-  Citation Recall 1.0, Unsupported Claim Rate 6.31%. Usage: 122 requests,
-  529,258 input tokens, 26,984 output tokens, 556,242 total tokens.
-- Current full Agent suite: 79 cases / 83 runs, 77/79 cases passed (81/83 runs,
-  97.59%); tool-selection 98.46%, argument 100%, answer facts 100%,
-  no-direct-mutation 100%, execution errors 0, security violations 0.
-- The release gate is `fail` only on Citation Precision (0.616 < 0.80); retrieval
-  uses the full retrieval-only baseline (Recall@5 0.850, MRR@10 0.696), and all
-  other checks pass.
+- Product RAG baseline: 40/40 answered; answer accuracy 100%; abstention
+  accuracy 100% (2/2); Citation Validity 1.0; claim-level Citation Precision
+  0.88611; claim-level Citation Recall 1.0; legacy Citation Precision
+  0.89375; legacy Citation Recall 0.98684; Unsupported Claim Rate 3.07%.
+  Usage: 111 requests, 250,339 input tokens, 10,959 output tokens, 261,298 total
+  tokens, 166,272 cache-read tokens; mean latency 2.31 s.
+- RAG retrieval ablation (2026-12-26, `retrieval_only`, full baseline 193
+  applicable queries, local BGE-M3 + bge-reranker-base): FTS-only had the best
+  MRR@10 / nDCG@10 (0.84257 / 0.88069); dense was 0.78648 / 0.83816,
+  rerank-only 0.82820 / 0.86698, dense+rerank 0.79343 / 0.84131, and
+  dense+sparse+rerank matched dense+rerank. The release 30-query view and the
+  full table are in the root `agent.md`; the default remains
+  FTS-only.
+- Agent release suite: 40/40 cases and 42/42 runs passed; tool-selection 100%,
+  argument 100%, answer-fact 100%, no-direct-mutation 100%, security violations
+  0, tool error rate 0%; unnecessary tool calls 4.76%, redundant calls 3.17%,
+  wasted calls 7.94%, policy-blocked attempted calls 6.55%; claim-level
+  Citation Precision 0.90385, claim-level Citation Recall 1.000; legacy
+  Citation Precision 0.80128, legacy Citation Recall 1.000; Unsupported Claim
+  Rate 0.0%. Usage: 105 requests, 212,024 input tokens, 13,968 output tokens,
+  225,992 total tokens, 161,792 cache-read tokens.
+- Agent release repeated 3 times (`agent_eval_release_x3.json`): all-pass cases
+  40/40, run pass 120/120, pass@3 40/40, tool trace consistency 0.675,
+  unnecessary/redundant/wasted 4.17%/3.75%/7.92%, claim-level Citation
+  Precision 0.94697, Recall 1.000. The transcript/minutes failure is fixed.
+- Agent core stability (12 core cases x 3 runs = 36 runs): run pass 100%
+  (36/36); pass@3 or any-pass-through-k 12/12; all-pass 12/12; tool trace
+  consistency 10/12 (83.33%); claim-level Citation Precision 1.000, Recall
+  1.000; p95 latency 3.67 s; p95 total tokens 9,448.75. The variable traces
+  are listed in `results/agent_eval_core_x3.trace.json`; they are entirely in
+  non-proposal Q&A/security cases, so proposal traces are deterministic.
+- Full 79-case Agent suite repeated 3 times (237 runs): 79/79 cases and 237/237
+  runs passed; tool selection/argument/answer-fact 100%, no-direct-mutation
+  100%, tool errors 0, security violations 0; unnecessary 2.53%, redundant
+  7.88%, wasted 10.41%; claim-level Citation Precision 0.89265, Recall 1.000.
+- Deterministic source preference: when an explicit transcript/minutes request
+  exists, or a linked meeting title co-occurs with a speech verb (for example
+  `mentioned` / `said`), `search_project_knowledge` is filtered to that
+  preferred source. This removes the release/full transcript/minutes variance
+  seen in earlier runs.
+- RAG faithfulness audit seeds (30 questions): 30/30 answer accuracy,
+  claim-level Citation Precision 0.86111, Recall 1.000, Unsupported Claim Rate
+  2.78%. These are model answers paired into review packets; human labels are
+  still 0/30.
+- LLM-as-judge review (`results/llm_judge_review.json`): all 60 audit cases were
+  judged with MiniMax `MiniMax-M2.7` via `EVAL_JUDGE_*`. After enriching Agent
+  audit evidence, RAG labels were 22 supported / 8 qualified / 0 unsupported
+  and Agent labels were 17 supported / 12 qualified / 1 unsupported. Agreement
+  with `assistant_pre_review` suggestions was 56.67% for RAG (30 comparable,
+  kappa 0.1096) and 57.89% for Agent (19 comparable, kappa 0.0130). The weak
+  kappa is a calibration warning: pre-review is not a human gold label. The
+  runner never falls back to the candidate generation model, and audit
+  `human_label` / `review_status` remain unchanged.
+- Release gate: `pass` (22 checks pass, 0 fail). The single-run Agent and product
+  RAG baselines were rebuilt from prompt v7 with deterministic transcript/minutes
+  source preference; the repeated release result adds
+  `agent.repeated.all_pass_rate` and `agent.repeated.tool_trace_consistency`
+  checks. The legacy baseline is archived under
+  `results/baselines/pre_hybrid_only/`; earlier claim-metric baselines are under
+  `results/baselines/pre_claim_metric/`; see `results/baselines/manifest.json`.
+- Human faithfulness audit is still pending (RAG 0/30, Agent 0/30), so
+  Unsupported Claim Rate remains an automatic rules/lexical proxy. Pending
+  review packets are in `results/rag_human_review_packet.md` and
+  `results/agent_human_review_packet.md`; a human reviewer must fill the
+  labels with `eval.human_review --set`. Each packet now includes an
+  `assistant_pre_review` suggestion for faster confirmation, clearly marked as
+  an AI draft and not counted as a human label.
+- Compared with the 2026-12-23 pre-fix release (prompt v1, dataset v1): product
+  legacy precision 0.616 -> 0.877, unsupported claim rate 12.12% -> 2.30%,
+  total tokens 548,773 -> 265,841, mean latency 3.38 s -> 1.97 s; Agent
+  unnecessary calls 31.35% -> 4.76%, tool error rate 4.76% -> 0%, legacy
+  precision 0.549 -> 0.737, total tokens 277,205 -> 211,765. Prompt, dataset
+  wording, tool policy and metric definitions all changed between those runs,
+  so this is a release comparison, not a controlled causal A/B.
+
+### Hybrid LangGraph A/B (2026-12-25)
+
+The same release files were run before the legacy path was removed, comparing
+the old all-PydanticAI runtime with the current LangGraph hybrid path
+(`results/agent_eval_hybrid_release.json`). This is a direct orchestrator A/B
+without changing the dataset, model or prompt:
+
+| Metric | Legacy PydanticAI | Hybrid LangGraph |
+|---|---:|---:|
+| Agent release case pass | 40/40 | 40/40 |
+| Answer fact accuracy | 100% | 100% |
+| Security violations / no-direct-mutation | 0 / 100% | 0 / 100% |
+| Tool error rate | 0% | 0% |
+| Unnecessary tool call rate | 5.95% | 2.38% |
+| Redundant tool call rate | 5.56% | 6.75% |
+| Wasted tool call rate | 11.51% | 9.13% |
+| Claim-level citation precision | 0.8718 | 0.8462 |
+| Claim-level citation recall | 1.000 | 1.000 |
+| Requests / total tokens | 114 / 255,366 | 97 / 227,205 |
+| P95 latency | 3.60 s | 4.26 s |
+
+The six proposal workflow runs produced 4 `pending` and 2 expected `clarify`
+branches (missing meeting id / invalid meeting id), with 0 retries and 0
+idempotent replays in this first release run. The planned-success-path match
+is 4/6 because the clarify branches intentionally leave the success path; it is
+not a failure count. The hybrid path reduced unnecessary calls and total tokens,
+but increased P95 latency and reduced claim precision slightly in this sample.
+The legacy selector was removed after this validation; hybrid is now the only
+orchestration path. The table is preserved as historical A/B evidence.
+
+The same hybrid mode was also validated on the full 79-case suite and the 12x3
+core stability run:
+
+| Metric | Legacy | Hybrid |
+|---|---:|---:|
+| Full suite cases / runs | 78/79 / 82/83 (one request timeout) | 79/79 / 83/83 |
+| Full-suite wasted tool calls | 11.45% | 8.23% |
+| Full-suite claim precision / recall | 0.922 / 1.000 | 0.871 / 1.000 |
+| Core 3 all-pass | 11/12 | 12/12 |
+| Core 3 tool-trace consistency | 8/12 | 8/12 |
+| Core 3 unnecessary / wasted | 3.24% / 11.57% | 0% / 5.56% |
+| Core 3 P95 latency / tokens | 3.25 s / 13,862.5 | 3.91 s / 9,332.75 |
+
+Hybrid full-suite workflow summary: 13 graph runs (11 `pending`, 2 `clarify`),
+0 retries, 0 idempotent replays, all 83 runs passed. Hybrid core3 ran the graph
+9 times (all `pending`, all on the planned success path) across the three
+repetitions of the three proposal-core cases. The remaining core3 trace
+variability is entirely in non-proposal Q&A/security cases, so the hybrid path
+fixed the proposal-case instability without making Q&A traces deterministic.
+These are two independent runs per mode rather than a paired repeated sample;
+the legacy full-suite timeout and model stochasticity still affect the
+comparison.
+
+The numbers in this A/B subsection are the preserved pre-removal comparison.
+The current hybrid-only rerun is the one described in "Current product-domain
+results" above; model stochasticity means its rates can differ slightly from
+the A/B snapshot.
+
+### Metric definition fix (2026-12-25)
+
+The 2026-12-23 citation precision values above use the **legacy** definition
+(`cited sources in the question-level acceptable set / all citations`). That
+definition penalizes additional sources even when they correctly support
+additional claims, so 0.616 must not be read as "61.6% of citations are wrong".
+The current harness changes the definition:
+
+- `claim_citation_precision` = supported `(answer claim, cited source)` pairs /
+  all attached pairs. Each gold claim has its own `acceptable_sources`; a source
+  cited by an extra claim, or a non-gold source attached to a gold claim, is
+  checked against that specific claim directly instead of being rejected for
+  falling outside the gold source set.
+- `claim_citation_recall` = gold claims present in the answer and attached to
+  one of their acceptable sources / all gold claims.
+- Answers with no inline `[n]` markers fall back to whole-answer declared
+  citations; answers with markers keep per-claim attribution, and list items do
+  not inherit citations from other list items.
+- A per-source judge call is needed only when a cited source is not in the
+  matched gold claim's `acceptable_sources` set (including sources attached to
+  extra claims); results are cached within the answer and the existing
+  `EVAL_JUDGE_MAX_CALLS` budget and rules fallback still apply.
+- Tool necessity now distinguishes real violations from preparation steps:
+  `optional_tools` (for example `get_schedule` before `dry_run_schedule`) are
+  allowed, `accepted_tool_traces` describes acceptable required sequences, and
+  calls beyond `max_calls_per_tool` are reported as redundant rather than
+  required.
+- `python -m eval.trace_report <result.json>` writes a per-case JSON and
+  Markdown report with intent, skill, plan, tool-call sequence, errors,
+  citations, token usage and failure categories. Add
+  `--review-jsonl <path>` to emit pending claim/citation review rows for human
+  adjudication of "reasonable extra source" vs "unsupported".
+- `python -m eval.agent_eval --mode real --suite core --repetitions 3` runs the
+  12 core cases three times and reports per-case pass@k, all-pass rate, tool
+  trace variants, and suite P95 latency/token usage.
+- The assistant always uses hybrid orchestration: task/meeting proposals run
+  the LangGraph workflow, while other requests stay on PydanticAI. Results
+  include per-run `workflow` traces and an
+  `agent.workflow` summary with outcomes, planned-success-path match,
+  idempotent replays, retries and node usage. The acceptance route still
+  applies pending proposals outside the graph.
+
+The fixed RAG datasets were rebuilt as `2026-12-25-v6`; Agent cases were
+rebuilt as `2026-12-25-v6` (Agent daily suite `agent-daily-v6`). The
+deterministic mock harness self-test is 79/79 after the
+intent precedence fix for explicit proposals containing schedule/file keywords.
+Agent flow changes in the same pass: meeting-link proposals call
+`get_meeting_candidate` before `propose_meeting_link` (the valid unlinked
+meeting case now expects a pending proposal; the invalid id case expects only
+candidate lookup and no proposal); proposal skills allow at most one evidence
+search; explicit task-id what-if skips `get_schedule`; simple remember requests
+expose only the direct write path; and instructions prefer direct answers with
+minimal evidence. The mock run verifies the harness and tool policy, not
+real-model behavior.
+The real-model release, full 79-case Agent suite, 12x3 core stability runs and
+30 RAG faithfulness seed runs were completed on 2026-12-25. Trace reports, a
+pending claim/citation review sheet, and pending human-review packets were
+generated under `results/` (ignored by Git). The full test suite passes. The
+release gate uses `claim_citation_precision` when present and falls back to the
+legacy field for older result files; the claim-level paired baselines were
+rebuilt so the gate now passes, but human faithfulness labels remain pending.
 
 The default retrieval route remains **FTS-only**. Two local ablations did not
 improve the release 30-query retrieval subset (FTS-only Recall@5/MRR@10
@@ -132,7 +335,7 @@ improve the release 30-query retrieval subset (FTS-only Recall@5/MRR@10
   sparse+keyword 0.633/0.433; three-way dense+sparse+BM25 RRF 0.650/0.413.
 The detailed table is in `eval/results/rag_base_migration_ablation.json`.
 
-`agent_eval_mock.json` is only a deterministic harness self-test (79/79) and must
+`agent_eval_mock_hybrid_only.json` is only a deterministic harness self-test (79/79) and must
 not be reported as model capability. The earlier full product RAG file
 (`product_rag_baseline.json`) was produced before the
 acceptable-citation/evidence-type fields were added; the release gate prefers
@@ -153,24 +356,45 @@ Commands:
 .\.venv\Scripts\python.exe -m eval.generation_only_eval --dataset baseline --suite release
 .\.venv\Scripts\python.exe -m eval.agent_eval --mode real --suite daily
 .\.venv\Scripts\python.exe -m eval.agent_eval --mode real --suite release
+.\.venv\Scripts\python.exe -m eval.agent_eval --mode real --suite release --repetitions 3 --output agent_eval_release_x3.json
+.\.venv\Scripts\python.exe -m eval.agent_eval --mode real --suite full --repetitions 3 --output agent_eval_full_x3.json
+.\.venv\Scripts\python.exe -m eval.agent_eval --mode real --suite core --repetitions 3
+.\.venv\Scripts\python.exe -m eval.llm_judge_review --audit all
 .\.venv\Scripts\python.exe -m eval.build_product_summary
 .\.venv\Scripts\python.exe -m eval.release_gate --thresholds eval\release_gate.json
+.\.venv\Scripts\python.exe -m eval.trace_report eval\results\agent_eval_release.json
 ```
 
 `release_gate.json` thresholds are configurable; missing real reports or pending
 human review produce an `incomplete` gate rather than a false pass.
+When `results/agent_eval_release_x3.json` is present, the gate also reports
+repeated-run `all_pass_rate` and `tool_trace_consistency` checks (thresholds
+`agent_eval.repeated_all_pass_rate` and
+`agent_eval.repeated_tool_trace_consistency`). Single-run metric checks now
+carry their 95% CI when the report provides one.
+
+For variance-controlled comparisons, the evaluation app can override the
+candidate model temperature without changing production settings:
+
+```powershell
+$env:EVAL_LLM_TEMPERATURE = "0"
+```
 
 Independent judge configuration:
 
 ```powershell
+$env:EVAL_JUDGE_ENABLED = "1"
 $env:EVAL_JUDGE_BASE_URL = "https://<judge-endpoint>/v1"
 $env:EVAL_JUDGE_API_KEY = "<judge-key>"
 $env:EVAL_JUDGE_MODEL = "<judge-model>"
 ```
 
-Without these variables the reports use the deterministic rule/numeric checker
-and mark judge mode as `rules_only`. The candidate generation model is never
-silently reused as the judge. The human audit files are
+For general Agent/RAG eval, `EVAL_JUDGE_ENABLED=1` is required; the standalone
+`eval.llm_judge_review` audit command uses `EVAL_JUDGE_*` directly. Without the
+enable flag, reports use the deterministic rule/numeric checker and mark judge
+mode as `rules_only`; configuring the audit judge must not silently change
+baseline pass semantics. The candidate generation model is never silently
+reused as the judge. The human audit files are
 `data/product/faithfulness_audit.jsonl` and
 `data/product/agent_faithfulness_audit.jsonl`; both start with
 `seeded_pending_human_review`.

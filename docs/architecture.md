@@ -47,12 +47,14 @@
   │                              └──────→ LLM minutes/action items
   │                                           └────→ ActionCandidate
   │                                                   └────→ 用户确认 → ProjectTask
-  └─ Assistant 问答 → Intent → Skill/Policy → bounded Plan → PydanticAI Agent
-                                      ├─ MCP capability boundary → read tools / resources
-                                      ├─ RAG → evidence refs → citation/claim checks
-                                      ├─ working memory → 当前请求内的状态
-                                      ├─ long-term memory → 用户/项目隔离的显式记忆
-                                      └─ proposal tools → Pending Proposal → 用户确认 → 状态变更
+  └─ Assistant 请求 → Orchestrator
+                         ├─ 普通问答/查询 → Intent → Skill/Policy → bounded Plan → PydanticAI Agent
+                         │                    ├─ MCP capability boundary → read tools / resources
+                         │                    ├─ RAG → evidence refs → citation/claim checks
+                         │                    ├─ working memory → 当前请求内的状态
+                         │                    └─ long-term memory → 用户/项目隔离的显式记忆
+                         └─ task/meeting proposal → LangGraph workflow
+                                                      └─ Pending Proposal → 用户确认 → 状态变更
 ```
 
 ## Agent 控制架构
@@ -61,13 +63,38 @@ Agent 不是直接连接数据库的通用聊天机器人，而是一个受约�
 
 1. `intent_schema.py` 先做确定性的意图识别，得到领域、动作、风险和是否需要审批。
 2. `skills.py` 把意图映射到有限技能；`policy.py` 再生成本次请求的工具白名单、禁用工具和调用上限。
-3. `planning.py` 生成可审计的最小计划。计划只描述步骤，不在规划阶段执行工具；提案类计划先收集证据，再生成待审批 proposal。
-4. `mcp_boundary.py` 注册 MCP 风格的 server/tool/resource 能力清单。当前使用 `local-adapter`，它是协议适配边界，不宣称已经连接远程 MCP 服务；未来接入 stdio 或 Streamable HTTP 时仍复用同一份 Policy/Approval 校验。
+3. `planning.py` 生成可审计的最小计划。计划只描述步骤，不在规划阶段执行工具；任务/会议提案的流程由 LangGraph 的 `workflow/runner.py` 单独生成。
+4. `mcp_boundary.py` 注册 MCP 风格的 server/tool/resource 能力清单；`app/assistant/mcp_server.py` 提供只读 stdio JSON-RPC server，复用同一份 Policy/Approval 校验，不暴露写工具、memory write 或数据库工具。
 5. `memory_layers.py` 区分请求级 working memory 和显式持久记忆；长期记忆能力只在用户明确请求记忆时暴露，避免普通问答产生冗余调用。
-6. `evidence.py` 对回答声明做来源覆盖检查，并裁剪明确无关的引用标记；无法判定时保留原引用，优先保证召回。
-7. 只有 proposal 经用户确认后才允许改变任务状态；删除、直接数据库写入等能力始终在 Agent 工具策略中禁用。
+6. 带明确任务 ID 的排期 what-if 直接调用 `dry_run_schedule`；普通问答的证据检索受技能上限约束。会议问题若明确提到 transcript/minutes，或问题同时包含已关联会议标题和 mentioned/said/discussed 等 speech 词，runtime 会设置 preferred meeting source，`search_project_knowledge` 也只返回对应来源，避免 transcript/minutes 混用。
+7. 显式新增记忆请求直接走 `write_memory`；只有回忆、修改、合并或遗忘既有记忆时才启用 `search_memory` / `read_memory`。
+8. `evidence.py` 对回答声明做来源覆盖检查，并裁剪明确无关的引用标记；无法判定时保留原引用，优先保证召回。
+9. 只有 proposal 经用户确认后才允许改变任务状态；删除、直接数据库写入等能力始终在 Agent 工具策略中禁用。
 
-关键代码：`app/assistant/agent/{runtime.py,intent_schema.py,skills.py,policy.py,planning.py,mcp_boundary.py,memory_layers.py,evidence.py}`。
+关键代码：`app/assistant/orchestrator.py` 是统一入口；PydanticAI runtime 在 `app/assistant/agent/{runtime.py,intent_schema.py,skills.py,policy.py,planning.py,mcp_boundary.py,memory_layers.py,evidence.py}`。
+
+工程增强：`agent/context.py`（滚动摘要）、`agent/retry.py`（工具重试/退避）、`agent/memory_extraction.py`（待审批记忆候选）、`cancellation.py`（协作式取消）、`background.py`（后台抽取）、`capacity.py`（单进程并发限流）。方案与边界见根目录 `agent.md`。
+
+PydanticAI runtime 的模型工具面只包含只读项目和记忆工具，不再注册 `propose_*` 写工具；proposal 写操作完全由 `app/assistant/workflow/` 的确定性节点拥有。
+
+### LangGraph 混合编排
+
+`task_proposal` / `meeting_proposal` 两类高风险流程会从 `app/assistant/orchestrator.py` 分流到 `app/assistant/workflow/`；其余问答仍由 `app/assistant/agent/runtime.py` 的 PydanticAI runtime 处理：
+
+```text
+app/assistant/
+├── routes.py          Flask 路由与持久化
+├── orchestrator.py    唯一 turn 入口，按 intent 路由
+├── agent/             PydanticAI runtime、工具、policy、memory、evidence
+└── workflow/          LangGraph 状态图、节点、状态、结果转换
+```
+
+```text
+classify_intent → extract_slots → load_target → retrieve_evidence
+→ validate_evidence → draft_proposal → create_pending_proposal → return_pending
+```
+
+缺字段、目标不可用、证据不足分别进入 `return_clarification`，异常进入 `return_error`。PydanticAI 只在 `extract_slots` 中缺少确定性字段时做结构化抽取；节点不向模型暴露 `propose_*` 写工具，pending proposal 由确定性节点调用 `normalise_proposals` 创建，并按 request_id + payload fingerprint 做应用层幂等；数据库对 pending proposal 的 `(project_id, kind, fingerprint)` 有部分唯一索引，冲突时回查已有 proposal。`get_meeting_candidate` 仍是 meeting link 的前置校验，审批后的 `apply_proposal` 继续由现有 Accept 路由执行。只读节点对 transient failure 最多重试两次并退避，可选证据检索失败会降级继续；`workflow`（planned/actual nodes、node_history、outcome、retries）会写入结果并持久化到 `AssistantMessage.workflow_json`，供 trace 与评测使用；普通只读 runtime 也会写入 `pydanticai_read_only` 的 workflow trace。
 
 ## 修改代码时的定位规则
 

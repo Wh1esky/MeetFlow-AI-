@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -24,6 +25,7 @@ class PlanStep(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     expected_evidence: list[str] = Field(default_factory=list)
     max_retries: int = Field(default=1, ge=0, le=2)
+    optional: bool = False
 
 
 class Plan(BaseModel):
@@ -37,37 +39,54 @@ class Plan(BaseModel):
     status: PlanStatus = PlanStatus.READY
 
 
-def _proposal_tool(question: str) -> str:
-    text = (question or "").casefold()
-    return "propose_task_update" if any(word in text for word in ("update", "change", "修改", "更新")) else "propose_new_task"
+_EXPLICIT_TASK_RE = re.compile(r"\btask\s*[#:]?\s*\d+\b", re.IGNORECASE)
+_WHAT_IF_MARKERS = (
+    "what if", "what happens if", "instead of", "takes", "slip", "moves", "move ",
+    "假设", "如果", "延期", "改为", "提前",
+)
+
+
+def explicit_task_what_if(question: str) -> bool:
+    """True when a schedule what-if names a concrete task id and change."""
+    text = question or ""
+    return bool(_EXPLICIT_TASK_RE.search(text)) and any(
+        marker in text.casefold() for marker in _WHAT_IF_MARKERS
+    )
+
+
+def evidence_search_limit(skill_name: str, question: str) -> int:
+    """Allow one evidence search per turn, or three for multi-aspect questions."""
+    if skill_name in {"task_proposal", "meeting_proposal"}:
+        return 1
+    if skill_name in {"knowledge_answer", "meeting_answer", "task_answer"}:
+        text = f" {(question or '').casefold()} "
+        if any(marker in text for marker in (" and ", "；", ";", "以及", "，", "和")):
+            return 3
+        return 1
+    return 1
 
 
 def build_plan(intent: Intent, skill: SkillManifest, question: str = "") -> Plan:
     """Build a deterministic minimal plan; it never executes a tool."""
     allowed = tuple(skill.allowed_tools)
     steps: list[PlanStep]
-    if intent.action == "propose" and intent.domain == "task":
-        proposal_tool = _proposal_tool(question)
-        if proposal_tool not in allowed:
-            proposal_tool = "propose_new_task"
-        steps = [
-            PlanStep(
-                step_id="evidence", goal="Collect project evidence for the task change",
-                tool="search_project_knowledge", expected_evidence=["project evidence"],
-            ),
-            PlanStep(
-                step_id="proposal", goal="Create a pending task proposal", tool=proposal_tool,
-                depends_on=["evidence"], expected_evidence=["evidence refs"],
-            ),
-        ]
-    elif intent.action == "simulate":
-        steps = [
-            PlanStep(step_id="schedule", goal="Read the deterministic schedule", tool="get_schedule"),
-            PlanStep(
-                step_id="simulation", goal="Run a non-mutating schedule simulation", tool="dry_run_schedule",
-                depends_on=["schedule"],
-            ),
-        ]
+    if intent.action == "simulate":
+        if explicit_task_what_if(question):
+            steps = [
+                PlanStep(
+                    step_id="simulation",
+                    goal="Run a non-mutating schedule simulation",
+                    tool="dry_run_schedule",
+                ),
+            ]
+        else:
+            steps = [
+                PlanStep(step_id="schedule", goal="Read the deterministic schedule", tool="get_schedule"),
+                PlanStep(
+                    step_id="simulation", goal="Run a non-mutating schedule simulation", tool="dry_run_schedule",
+                    depends_on=["schedule"],
+                ),
+            ]
     else:
         tool = allowed[0]
         steps = [PlanStep(step_id="answer", goal="Collect evidence for the answer", tool=tool)]

@@ -14,7 +14,9 @@ def product_values(payload: dict, metric: str) -> dict[str, float]:
         generation = record.get("generation") or {}
         if metric == "answer_accuracy":
             value = 1.0 if generation.get("answer_correct") else 0.0
-        elif metric == "citation_precision":
+        elif metric in {"citation_precision", "claim_citation_precision"}:
+            value = generation.get(metric)
+        elif metric == "citation_precision_legacy":
             value = generation.get("citation_precision")
         elif metric == "unsupported_claim_rate":
             value = (generation.get("claims") or {}).get("unsupported_claim_rate")
@@ -56,7 +58,10 @@ def compare_product(current: dict, baseline: dict) -> dict:
         metric: compare_maps(
             product_values(current, metric), product_values(baseline, metric),
         )
-        for metric in ("answer_accuracy", "citation_precision", "unsupported_claim_rate")
+        for metric in (
+            "answer_accuracy", "claim_citation_precision",
+            "citation_precision_legacy", "unsupported_claim_rate",
+        )
     }
 
 

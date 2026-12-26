@@ -114,7 +114,7 @@ def run_rgb_eval(env, limit: int = 10) -> dict:
     with app.app_context():
         from app import settings
         from app.action_center import Project
-        from app.assistant.agent.runtime import run_assistant_agent
+        from app.assistant.orchestrator import run_assistant_agent
         from app.assistant.models import AssistantConversation
         from app.assistant.retrieval import search_chunks
         from app.extensions import db
