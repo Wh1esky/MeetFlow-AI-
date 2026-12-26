@@ -75,14 +75,15 @@ The current retrieval layer contains a partial migration from the prior ScholarR
 - BGE-M3 dense embedding, BGE-M3 learned sparse (`/v1/sparse`) and
   `bge-reranker-base` cross-encoder support through an optional local HTTP model service.
 
-Start the model service with the prior project's conda environment:
+Start the optional model service with an environment that has the model
+dependencies installed, and point `RAG_BASE_DIR` at the local model directory:
 
 ```powershell
-conda run -n comp5511 python tools/rag_model_service.py --port 8020
+$env:RAG_BASE_DIR = "<path-to-RAG-model-root>"
+conda run -n <your-env> python tools/rag_model_service.py --port 8020
 ```
 
-The service defaults to the models under `RAG_BASE_DIR`
-(`D:\桌面\polyu\sem2\5201\RAG_base` if unset), exposes
+The service defaults to the models under `RAG_BASE_DIR` (`rag-base` if unset), exposes
 `POST /v1/embeddings`, `POST /v1/sparse` and `POST /rerank`, and binds to `127.0.0.1`.
 Then set `embedding_base_url=http://127.0.0.1:8020/v1`,
 `embedding_model=BAAI/bge-m3`, `rerank_base_url=http://127.0.0.1:8020`,

@@ -1,7 +1,7 @@
 """Serve BGE-M3 embeddings and BGE reranking from the prior ScholarRAG models.
 
-Run this with the Python environment that has FlagEmbedding/torch/sentence-
-transformers installed (for this workspace: the conda ``comp5511`` environment):
+Run this with a Python environment that has FlagEmbedding/torch/sentence-
+transformers installed, and set ``RAG_BASE_DIR`` to the local model root:
 
     python tools/rag_model_service.py --port 8020
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 def _default_model_root() -> Path:
     return Path(os.environ.get(
-        "RAG_BASE_DIR", r"D:\桌面\polyu\sem2\5201\RAG_base",
+        "RAG_BASE_DIR", "rag-base",
     ))
 
 
